@@ -2,14 +2,37 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GEMINI_MODEL,
+  LIVE_FRAME_JPEG_QUALITY,
+  LIVE_FRAME_MAX_WIDTH,
+  computeCompressedDimensions,
   formatGeminiApiError,
   mergeUniqueMaterialItems,
+  pickBestItalianVoice,
   resolveServerGeminiApiKey,
   stripDataUrlPrefix,
 } from './geminiPayload';
 
-test('GEMINI_MODEL is pinned to live gemini-3.5-flash-lite', () => {
+test('GEMINI_MODEL and live compression constants match spec', () => {
   assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
+  assert.equal(LIVE_FRAME_MAX_WIDTH, 800);
+  assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.7);
+});
+
+test('computeCompressedDimensions scales down preserving aspect ratio to max 800px', () => {
+  assert.deepEqual(computeCompressedDimensions(1600, 1200, 800), { width: 800, height: 600 });
+  assert.deepEqual(computeCompressedDimensions(900, 1800, 800), { width: 400, height: 800 });
+  assert.deepEqual(computeCompressedDimensions(640, 480, 800), { width: 640, height: 480 });
+});
+
+test('pickBestItalianVoice prefers natural/Google Italian voices', () => {
+  const voices = [
+    { lang: 'en-US', name: 'Samantha' },
+    { lang: 'it-IT', name: 'Compact Italian' },
+    { lang: 'it-IT', name: 'Google italiano' },
+    { lang: 'it-CH', name: 'Luca' },
+  ];
+  assert.equal(pickBestItalianVoice(voices)?.name, 'Google italiano');
+  assert.equal(pickBestItalianVoice([{ lang: 'en-US', name: 'Alex' }]), null);
 });
 
 test('stripDataUrlPrefix extracts clean base64 and mimeType from data URL', () => {

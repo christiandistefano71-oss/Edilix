@@ -23,7 +23,8 @@ import {
   upsertQuote,
 } from './utils/storage';
 import type { PreparedPhoto } from './utils/imagePrep';
-import { formatGeminiApiError, stripDataUrlPrefix } from './utils/geminiPayload';
+import { stripDataUrlPrefix } from './utils/geminiPayload';
+import { analyzeWithGemini } from './utils/geminiClient';
 import { Sidebar, type ActiveTab } from './components/Sidebar';
 import { NewAnalysisView } from './components/NewAnalysisView';
 import { QuoteResultView } from './components/QuoteResultView';
@@ -156,22 +157,7 @@ export default function App() {
           };
         }),
       };
-      const res = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      const rawBody = contentType.includes('application/json') ? await res.json() : await res.text();
-      if (!res.ok) {
-        const rawMsg =
-          typeof rawBody === 'object' && rawBody && 'error' in rawBody
-            ? String((rawBody as { error?: unknown }).error)
-            : String(rawBody || res.statusText);
-        throw new Error(formatGeminiApiError(res.status, rawMsg));
-      }
-      aiResult = rawBody as AnalyzeResponsePayload;
+      aiResult = await analyzeWithGemini(requestBody);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -279,23 +265,7 @@ export default function App() {
         }),
       };
 
-      const res = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      const rawBody = contentType.includes('application/json') ? await res.json() : await res.text();
-      if (!res.ok) {
-        const rawMsg =
-          typeof rawBody === 'object' && rawBody && 'error' in rawBody
-            ? String((rawBody as { error?: unknown }).error)
-            : String(rawBody || res.statusText);
-        throw new Error(formatGeminiApiError(res.status, rawMsg));
-      }
-
-      const aiResult = rawBody as AnalyzeResponsePayload;
+      const aiResult = await analyzeWithGemini(requestBody);
       const nowIso = new Date().toISOString();
       const newId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 

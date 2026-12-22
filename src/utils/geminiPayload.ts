@@ -1,10 +1,62 @@
 import type { MaterialItem } from '../types';
 
 export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const LIVE_FRAME_MAX_WIDTH = 800;
+export const LIVE_FRAME_JPEG_QUALITY = 0.7;
 
 export interface CleanedImageData {
   base64: string;
   mimeType: string;
+}
+
+/**
+ * Computes resized dimensions preserving aspect ratio so the width/longest side
+ * never exceeds maxWidth (default 800px) for fast (<1.5s) Gemini responses.
+ */
+export function computeCompressedDimensions(
+  naturalWidth: number,
+  naturalHeight: number,
+  maxWidth = LIVE_FRAME_MAX_WIDTH,
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(naturalWidth || 1));
+  const safeH = Math.max(1, Math.round(naturalHeight || 1));
+  const safeMax = Math.max(64, Math.round(maxWidth));
+  if (safeW <= safeMax && safeH <= safeMax) {
+    return { width: safeW, height: safeH };
+  }
+  const scale = safeMax / Math.max(safeW, safeH);
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+  };
+}
+
+/**
+ * Picks the most natural Italian SpeechSynthesis voice available on the device
+ * (prefers Apple Enhanced/Premium/Siri or Google Italiano voices).
+ */
+export function pickBestItalianVoice<T extends { lang: string; name: string }>(
+  voices: readonly T[],
+): T | null {
+  if (!voices || voices.length === 0) return null;
+  const italianVoices = voices.filter((v) =>
+    (v.lang || '').toLowerCase().replace('_', '-').startsWith('it'),
+  );
+  if (italianVoices.length === 0) return null;
+
+  const scoreVoice = (voice: T): number => {
+    const n = (voice.name || '').toLowerCase();
+    const l = (voice.lang || '').toLowerCase().replace('_', '-');
+    let score = 0;
+    if (l === 'it-it') score += 20;
+    if (n.includes('google')) score += 15;
+    if (n.includes('alice') || n.includes('luca') || n.includes('federica') || n.includes('paola')) score += 14;
+    if (n.includes('enhanced') || n.includes('premium') || n.includes('natural')) score += 18;
+    if (n.includes('compact')) score -= 5;
+    return score;
+  };
+
+  return [...italianVoices].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] ?? null;
 }
 
 /**
@@ -54,7 +106,7 @@ export function formatGeminiApiError(status: number, rawMessage: string): string
   const detail = (rawMessage || '').trim() || 'Errore sconosciuto dal server API Gemini.';
   const upper = detail.toUpperCase();
   if (status === 401 || status === 403 || upper.includes('PERMISSION_DENIED') || upper.includes('API_KEY_INVALID')) {
-    return `Errore API Gemini (${status || 403}): chiave API non valida o priva di permessi. Verifica GEMINI_API_KEY su Settings > Secrets (o nelle Environment Variables di Vercel). Dettaglio: ${detail}`;
+    return `Errore API Gemini (${status || 403}): chiave API non valida o priva di permessi. Verifica la chiave API configurata. Dettaglio: ${detail}`;
   }
   if (status === 429 || upper.includes('RESOURCE_EXHAUSTED')) {
     return `Errore API Gemini (429): quota richieste esaurita. Riprova tra poco o verifica la fatturazione della chiave API. Dettaglio: ${detail}`;
