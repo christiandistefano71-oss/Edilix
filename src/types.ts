@@ -1,0 +1,190 @@
+export type AnalysisMode = 'preventivo' | 'diagnostica' | 'pro_scan';
+
+export type TradeCategory = 'Idraulica' | 'Elettricità' | 'Muratura' | 'Manutenzione';
+
+export type UrgencyLevel = 'Bassa' | 'Media' | 'Alta' | 'Critica';
+
+export type PreferredSupplier =
+  | 'Leroy Merlin'
+  | 'Tecnomat'
+  | 'Bricocenter'
+  | 'Obi'
+  | 'Würth'
+  | 'Personalizzato';
+
+export type FiscalRegime = 'ordinario_22' | 'agevolato_10' | 'forfettario_0';
+
+export type QuoteStatus = 'in_attesa' | 'approvato' | 'completato';
+
+export type SurfaceCalcType = 'pittura_rasatura' | 'piastrelle' | 'cavi_tubi';
+
+export interface SurfaceCalcResult {
+  type: SurfaceCalcType;
+  netAmount: number;
+  wasteAmount: number;
+  totalWithWaste: number;
+  unit: 'mq' | 'ml';
+  estimatedContainersLabel: string;
+  aiDescriptionSnippet: string;
+}
+
+export interface MaterialItem {
+  id: string;
+  nome: string;
+  quantita: number;
+  unita: string;
+  prezzoUnitario: number;
+}
+
+export interface DiagnosticReport {
+  causaProbabile: string;
+  livelloUrgenza: UrgencyLevel;
+  sicurezza: string;
+  verificheConsigliate: string[];
+}
+
+export interface QuoteRecord {
+  id: string;
+  numeroPreventivo: string;
+  mode: AnalysisMode;
+  status?: QuoteStatus;
+  categoria: TradeCategory;
+  titolo: string;
+  clienteNome: string;
+  clienteIndirizzo: string;
+  descrizioneOriginale: string;
+  fotoUrls: string[];
+  materiali: MaterialItem[];
+  oreManodopera: number;
+  tariffaOraria: number;
+  ricaricoPercentuale: number;
+  scontoPercentuale?: number;
+  aliquotaIva: number; // 0, 10, or 22
+  fornitorePreferito?: PreferredSupplier;
+  noteTecniche: string;
+  diagnosi?: DiagnosticReport;
+  garanziaMesi?: number;
+  passaportoEmessoIl?: string;
+  firmaDataUrl?: string;
+  firmaClienteNome?: string;
+  firmatoIl?: string;
+  creatoIl: string;
+  aggiornatoIl: string;
+}
+
+export interface QuoteTotals {
+  subtotaleMateriali: number;
+  importoRicarico: number;
+  materialiConRicarico: number;
+  subtotaleManodopera: number;
+  imponibileLordo: number;
+  importoSconto: number;
+  imponibile: number;
+  importoIva: number;
+  totaleFinale: number;
+}
+
+export interface AppUsageState {
+  freeQuotesGenerated: number;
+  proScanTrialsUsed: number;
+  pdfsExportedCount?: number;
+  isPro: boolean;
+  onboardingCompleted: boolean;
+  companyName: string;
+  companyVat: string;
+  companyAddress: string;
+  companyPhone: string;
+  companyIban: string;
+  companyLogoDataUrl?: string;
+  companySignatureDataUrl?: string;
+  defaultCategory: TradeCategory;
+  defaultHourlyRate: number;
+  emergencyHourlyRate: number;
+  defaultMarkupPct: number;
+  maxDiscountPct: number;
+  fiscalRegime: FiscalRegime;
+  preferredSupplier: PreferredSupplier;
+  customSupplierName: string;
+  customSupplierUrlTemplate: string;
+  stripePaymentLink: string;
+}
+
+export interface AnalyzeRequestPayload {
+  mode: 'preventivo' | 'diagnostica';
+  categoria: TradeCategory;
+  descrizione: string;
+  ricaricoPercentuale: number;
+  tariffaOraria: number;
+  fornitorePreferito?: PreferredSupplier;
+  clienteNome?: string;
+  clienteIndirizzo?: string;
+  images: Array<{
+    mimeType: string;
+    dataBase64: string;
+  }>;
+}
+
+export interface AnalyzeResponsePayload {
+  titolo: string;
+  categoria: TradeCategory;
+  materiali: Array<{
+    nome: string;
+    quantita: number;
+    unita: string;
+    prezzoUnitario: number;
+  }>;
+  oreManodopera: number;
+  tariffaOrariaSuggerita: number;
+  noteTecniche: string;
+  diagnosi?: DiagnosticReport;
+}
+
+export interface ArHighlightBox {
+  id?: string;
+  label: string;
+  tone?: 'amber' | 'emerald';
+  xPct: number;
+  yPct: number;
+  widthPct: number;
+  heightPct: number;
+}
+
+export interface TechnicalFollowUpQuestion {
+  question: string;
+  options: string[];
+}
+
+export type ScanVisibilityStatus = 'clear' | 'dark' | 'blurry' | 'unclear' | 'covered';
+
+export interface ProScanStepRequest {
+  transcript: string;
+  mode?: 'voice_step' | 'inspect_tap';
+  tapPoint?: {
+    xPct: number;
+    yPct: number;
+  };
+  categoria: TradeCategory;
+  fornitorePreferito: PreferredSupplier;
+  tariffaOraria: number;
+  ricaricoPercentuale: number;
+  imageBase64?: string;
+  imageMimeType?: string;
+  existingItemNames?: string[];
+  conversationHistory?: string[];
+}
+
+export interface ProScanStepResponse {
+  visibilityStatus?: ScanVisibilityStatus;
+  detectedElement?: string;
+  spokenReply: string;
+  arBox?: ArHighlightBox;
+  followUpQuestions?: TechnicalFollowUpQuestion[];
+  readyToQuote?: boolean;
+  addedItems: Array<{
+    nome: string;
+    quantita: number;
+    unita: string;
+    prezzoUnitario: number;
+    oreManodopera: number;
+  }>;
+}

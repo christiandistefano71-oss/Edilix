@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #09090b;
+    color: #f4f4f5;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes forge-wave {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scaleY(0.28);
+  }
+  50% {
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+}
+
+.animate-forge-wave {
+  animation: forge-wave 0.9s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+@keyframes forge-laser-sweep {
+  0%, 100% {
+    transform: translate3d(0, 8vh, 0);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translate3d(0, 56vh, 0);
+    opacity: 0.85;
+  }
+}
+
+.animate-forge-laser {
+  animation: forge-laser-sweep 3.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes forge-hammer-strike {
+  0% {
+    transform: translate3d(0, -14px, 0) rotate(-46deg) scale(1);
+  }
+  16% {
+    transform: translate3d(0, -18px, 0) rotate(-54deg) scale(1.03);
+  }
+  30% {
+    transform: translate3d(0, 4px, 0) rotate(5deg) scale(1);
+  }
+  42% {
+    transform: translate3d(0, -8px, 0) rotate(-22deg) scale(1);
+  }
+  58% {
+    transform: translate3d(0, 3px, 0) rotate(4deg) scale(1);
+  }
+  78% {
+    transform: translate3d(0, -5px, 0) rotate(-18deg) scale(1);
+  }
+  100% {
+    transform: translate3d(0, -4px, 0) rotate(-16deg) scale(1);
+  }
+}
+
+@keyframes forge-anvil-impact {
+  0%, 26%, 54%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  31%, 59% {
+    transform: translate3d(0, 4px, 0) scale(1.05, 0.94);
+  }
+  38%, 66% {
+    transform: translate3d(0, -2px, 0) scale(0.98, 1.02);
+  }
+}
+
+@keyframes forge-shockwave {
+  0%, 26% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.3);
+  }
+  31% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(0.75);
+  }
+  52% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(2.8);
+  }
+  55% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.3);
+  }
+  60% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(0.8);
+  }
+  92%, 100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(3.2);
+  }
+}
+
+@keyframes forge-spark-fly {
+  0%, 26% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(var(--srot, 0deg)) scale(0.25);
+  }
+  32% {
+    opacity: 1;
+    transform: translate3d(calc(var(--sx, 120px) * 0.22), calc(var(--sy, -80px) * 0.22), 0) rotate(var(--srot, 0deg)) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--sx, 260px), var(--sy, -180px), 0) rotate(var(--srot, 0deg)) scale(0.2);
+  }
+}
+
+.animate-forge-hammer {
+  transform-origin: 86% 78%;
+  animation: forge-hammer-strike 1.15s cubic-bezier(0.22, 1.25, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+.animate-forge-anvil {
+  transform-origin: 50% 80%;
+  animation: forge-anvil-impact 1.15s cubic-bezier(0.22, 1.25, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+.animate-forge-shockwave {
+  animation: forge-shockwave 1.15s ease-out forwards;
+  will-change: transform, opacity;
+}
+
+.animate-forge-spark {
+  animation: forge-spark-fly 0.85s cubic-bezier(0.16, 1, 0.3, 1) var(--sdelay, 0ms) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-forge-wave,
+  .animate-forge-laser,
+  .animate-forge-hammer,
+  .animate-forge-anvil,
+  .animate-forge-shockwave,
+  .animate-forge-spark,
+  .animate-pulse {
+    animation: none !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  html, body {
+    background-color: #ffffff !important;
+    color: #09090b !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+}

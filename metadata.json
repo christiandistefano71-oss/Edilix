@@ -1,0 +1,6 @@
+{
+  "name": "Cantiere X",
+  "description": "Piattaforma SaaS per artigiani: preventivi da sopralluogo e diagnostica guasti con analisi foto AI, dettatura vocale, firma cliente e condivisione WhatsApp/PDF.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
