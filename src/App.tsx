@@ -412,48 +412,44 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Clean 1-row SaaS Top Header */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-zinc-800 bg-[#09090b]/95 px-4 py-3 backdrop-blur-sm md:gap-8 md:px-8 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Apple Industrial Pro Top Bar */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-white/10 bg-[#09090b]/80 px-4 py-3 backdrop-blur-xl md:gap-8 md:px-8 no-print">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
               aria-label="Apri menu di navigazione"
-              className="rounded-lg border border-zinc-800 bg-[#18181b] p-2 text-zinc-300 hover:text-zinc-100 lg:hidden"
+              className="rounded-xl border border-white/10 bg-zinc-900/80 p-2 text-zinc-300 transition-all duration-150 hover:border-white/25 hover:text-zinc-100 active:scale-95 lg:hidden"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
-            <div className="flex items-center gap-2 text-sm text-zinc-400 truncate">
+            <div className="flex items-center gap-2 truncate text-sm text-zinc-400">
               <span className="lg:hidden">
                 <ForgeLogo size="sm" />
               </span>
-              <span className="hidden lg:inline font-semibold text-zinc-200 whitespace-nowrap">
+              <span className="hidden whitespace-nowrap font-semibold text-zinc-100 lg:inline">
                 EDILIX
               </span>
-              <span aria-hidden="true" className="hidden sm:inline">/</span>
-              <span className="hidden sm:inline truncate text-zinc-400">{breadcrumbLabel}</span>
+              <span aria-hidden="true" className="hidden text-zinc-600 sm:inline">/</span>
+              <span className="hidden truncate text-zinc-400 sm:inline">{breadcrumbLabel}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex shrink-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setActiveTab('nuovo')}
-              className="min-h-[40px] rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+              className="min-h-[40px] shrink-0 whitespace-nowrap rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
             >
               Nuovo Preventivo
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-24 md:px-8 md:py-7 space-y-5">
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 px-4 pt-5 pb-24 md:px-8 md:py-7">
           {(activeTab === 'nuovo' || (activeTab === 'risultato' && activeQuote)) && (
             <WorkflowProgressBar
-              currentStep={
-                activeTab === 'risultato'
-                  ? 3
-                  : 1
-              }
+              currentStep={activeTab === 'risultato' ? 3 : 1}
               hasActiveQuote={Boolean(activeQuote)}
               onSelectStep={(step) => {
                 if (step === 1) {
@@ -562,13 +558,13 @@ export default function App() {
       {/* Fixed Bottom Navigation Bar for iPhone / Mobile (< md) */}
       <nav
         aria-label="Barra rapida mobile"
-        className="fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-zinc-800 bg-[#09090b]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] md:hidden no-print"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-white/10 bg-[#09090b]/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden no-print"
       >
         <button
           type="button"
           onClick={() => setActiveTab('nuovo')}
-          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium ${
-            activeTab === 'nuovo' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors ${
+            activeTab === 'nuovo' ? 'text-amber-400' : 'text-zinc-500 hover:text-zinc-200'
           }`}
         >
           <FilePlus2 className="h-4 w-4" aria-hidden="true" />
@@ -578,7 +574,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => handleOpenProScan()}
-          className="flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold text-amber-400"
+          className="flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold text-amber-400 transition-transform active:scale-95"
         >
           <Radio className="h-4 w-4" aria-hidden="true" />
           <span>PRO Scan</span>
@@ -587,19 +583,19 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('storico')}
-          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium ${
-            activeTab === 'storico' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors ${
+            activeTab === 'storico' ? 'text-amber-400' : 'text-zinc-500 hover:text-zinc-200'
           }`}
         >
           <FolderArchive className="h-4 w-4" aria-hidden="true" />
-          <span>Storico ({quotes.length})</span>
+          <span className="tabular-nums">Storico ({quotes.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('impostazioni')}
-          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium ${
-            activeTab === 'impostazioni' ? 'text-amber-400 font-semibold' : 'text-zinc-400'
+          className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors ${
+            activeTab === 'impostazioni' ? 'text-amber-400' : 'text-zinc-500 hover:text-zinc-200'
           }`}
         >
           <Settings className="h-4 w-4" aria-hidden="true" />

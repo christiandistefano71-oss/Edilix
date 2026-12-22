@@ -2,18 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
-  CheckCircle2,
+  Check,
   ChevronDown,
   ChevronUp,
+  Crosshair,
   ImagePlus,
   Keyboard,
+  ListChecks,
   Loader2,
   Mic,
   MicOff,
   PhoneOff,
   RefreshCw,
   Send,
-  Sparkles,
   Trash2,
   Video,
   Volume2,
@@ -39,8 +40,11 @@ import {
   isLikelyAiEcho,
 } from '../utils/speechLogic';
 import {
+  CAMERA_TO_MIC_DELAY_MS,
   LIVE_FRAME_JPEG_QUALITY,
   LIVE_FRAME_MAX_WIDTH,
+  PRO_SCAN_GREETING_IT,
+  SPEECH_RESUME_DELAY_MS,
   computeCompressedDimensions,
   mergeUniqueMaterialItems,
   pickBestItalianVoice,
@@ -103,43 +107,66 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function AmberSoundwave({ state }: { state: 'listening' | 'thinking' | 'speaking' | 'muted' }) {
-  const heights =
+function DynamicIslandWave({ state }: { state: 'listening' | 'thinking' | 'speaking' | 'muted' }) {
+  const isActive = state === 'listening' || state === 'speaking' || state === 'thinking';
+  const barColor =
     state === 'speaking'
-      ? ['h-3', 'h-6', 'h-5', 'h-7', 'h-4']
+      ? 'bg-emerald-400'
       : state === 'listening'
-        ? ['h-2.5', 'h-5', 'h-3.5', 'h-6', 'h-3']
+        ? 'bg-amber-400'
         : state === 'thinking'
-          ? ['h-2', 'h-3.5', 'h-2', 'h-3.5', 'h-2']
-          : ['h-1.5', 'h-1.5', 'h-1.5', 'h-1.5', 'h-1.5'];
+          ? 'bg-amber-200'
+          : 'bg-zinc-600';
 
-  const colorClass =
-    state === 'muted'
-      ? 'bg-zinc-600'
-      : state === 'speaking'
-        ? 'bg-emerald-400'
-        : state === 'thinking'
-          ? 'bg-amber-300'
-          : 'bg-amber-400';
+  const durations = ['0.72s', '0.58s', '0.84s', '0.64s', '0.78s'];
+  const delays = ['0ms', '140ms', '60ms', '220ms', '110ms'];
 
   return (
     <span
       data-testid="voice-soundwave"
       aria-hidden="true"
-      className="inline-flex h-7 items-center gap-[3px]"
+      className="inline-flex h-5 items-center gap-[3px]"
     >
-      {heights.map((hClass, idx) => (
+      {durations.map((duration, idx) => (
         <span
           key={idx}
-          className={`w-[3px] rounded-full transition-all duration-300 ${hClass} ${colorClass} ${
-            state === 'muted' ? '' : 'animate-pulse'
+          className={`w-[2.5px] rounded-full transition-colors duration-200 ${barColor} ${
+            isActive ? 'h-4 animate-pro-island-wave' : 'h-1.5'
           }`}
-          style={state === 'muted' ? undefined : { animationDelay: `${idx * 110}ms` }}
+          style={
+            isActive
+              ? {
+                  animationDuration: state === 'thinking' ? '1.15s' : duration,
+                  animationDelay: delays[idx],
+                }
+              : undefined
+          }
         />
       ))}
     </span>
   );
 }
+
+const BRIEFING_STEPS = [
+  {
+    num: '1',
+    icon: Camera,
+    title: 'Inquadra con calma la zona del lavoro',
+    detail: 'Bagno, impianto o parete, mantenendo il telefono a circa un metro.',
+  },
+  {
+    num: '2',
+    icon: Mic,
+    title: 'Parla naturalmente al Capo Cantiere',
+    detail: "L'AI vede il video in diretta e ti fa domande tecniche rapide.",
+  },
+  {
+    num: '3',
+    icon: ListChecks,
+    title: 'Preventivo aggiornato in automatico',
+    detail: 'Voci, materiali e stima oraria si sommano nel cassetto in basso.',
+  },
+];
 
 export function ProScanLiveModal({
   isOpen,
@@ -150,13 +177,15 @@ export function ProScanLiveModal({
   onClose,
   onCompleteCall,
 }: ProScanLiveModalProps) {
-  const [cameraStatus, setCameraStatus] = useState<'starting' | 'live' | 'photo' | 'error'>(
-    'starting',
+  // Phase: 'briefing' (pre-call guide waiting for explicit user click) -> 'call' (hardware unlocked)
+  const [phase, setPhase] = useState<'briefing' | 'call'>('briefing');
+  const [cameraStatus, setCameraStatus] = useState<'idle' | 'starting' | 'live' | 'photo' | 'error'>(
+    'idle',
   );
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [staticPhoto, setStaticPhoto] = useState<{ dataUrl: string; base64: string } | null>(null);
 
-  // Hands-free ChatGPT Voice call state
+  // Hands-free turn-taking state
   const [isMicEnabled, setIsMicEnabled] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [isAudioReplyOn, setIsAudioReplyOn] = useState(true);
@@ -171,9 +200,7 @@ export function ProScanLiveModal({
   const [isDrawerExpanded, setIsDrawerExpanded] = useState(false);
 
   const [commandInput, setCommandInput] = useState('');
-  const [lastAiReply, setLastAiReply] = useState<string>(
-    'In ascolto... inquadra la stanza o il guasto e parlami pure a mani libere.',
-  );
+  const [lastAiReply, setLastAiReply] = useState<string>(PRO_SCAN_GREETING_IT);
   const [detectedElementName, setDetectedElementName] = useState<string>('');
   const [lowVisibilityWarning, setLowVisibilityWarning] = useState<string | null>(null);
   const [pendingTapMarker, setPendingTapMarker] = useState<{ xPct: number; yPct: number } | null>(
@@ -197,11 +224,14 @@ export function ProScanLiveModal({
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const micUnlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOpenRef = useRef(false);
+  const phaseRef = useRef<'briefing' | 'call'>('briefing');
   const isMicEnabledRef = useRef(true);
   const isAiSpeakingRef = useRef(false);
   const isProcessingRef = useRef(false);
-  const lastAiReplyRef = useRef('');
+  const isAudioReplyOnRef = useRef(true);
+  const lastAiReplyRef = useRef(PRO_SCAN_GREETING_IT);
   const startListeningRef = useRef<(() => void) | null>(null);
   const sendTurnRef = useRef<
     ((
@@ -218,6 +248,9 @@ export function ProScanLiveModal({
     isOpenRef.current = isOpen;
   }, [isOpen]);
   useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  useEffect(() => {
     isMicEnabledRef.current = isMicEnabled;
   }, [isMicEnabled]);
   useEffect(() => {
@@ -227,8 +260,22 @@ export function ProScanLiveModal({
     isProcessingRef.current = isProcessing;
   }, [isProcessing]);
   useEffect(() => {
+    isAudioReplyOnRef.current = isAudioReplyOn;
+  }, [isAudioReplyOn]);
+  useEffect(() => {
     lastAiReplyRef.current = lastAiReply;
   }, [lastAiReply]);
+
+  const clearTimers = useCallback(() => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (micUnlockTimerRef.current) {
+      clearTimeout(micUnlockTimerRef.current);
+      micUnlockTimerRef.current = null;
+    }
+  }, []);
 
   const stopCameraStream = useCallback(() => {
     if (mediaStreamRef.current) {
@@ -261,30 +308,90 @@ export function ProScanLiveModal({
   }, []);
 
   const scheduleMicRestart = useCallback((delayOverride?: number) => {
-    if (!isOpenRef.current || !isMicEnabledRef.current || isAiSpeakingRef.current || isProcessingRef.current) {
+    if (
+      !isOpenRef.current ||
+      phaseRef.current !== 'call' ||
+      !isMicEnabledRef.current ||
+      isAiSpeakingRef.current ||
+      isProcessingRef.current
+    ) {
       return;
     }
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
     }
+    const isNativeSpeaking =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      window.speechSynthesis.speaking;
+
     const decision = decideSpeechRestart({
       isVoiceActive: isMicEnabledRef.current,
-      isAiSpeaking: isAiSpeakingRef.current,
+      isAiSpeaking: isAiSpeakingRef.current || isNativeSpeaking,
       isPushToTalkHeld: false,
     });
     if (decision.action === 'restart') {
       restartTimerRef.current = setTimeout(() => {
         if (
           isOpenRef.current &&
+          phaseRef.current === 'call' &&
           isMicEnabledRef.current &&
           !isAiSpeakingRef.current &&
           !isProcessingRef.current
         ) {
           startListeningRef.current?.();
         }
-      }, delayOverride ?? decision.delayMs);
+      }, delayOverride ?? SPEECH_RESUME_DELAY_MS);
     }
   }, []);
+
+  // Speak naturally in Italian, pausing mic while speaking and resuming 200ms after onend
+  const speakItalianAndResume = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) {
+        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
+        return;
+      }
+      if (!isAudioReplyOnRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
+        return;
+      }
+
+      stopSpeechRecognition();
+
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(clean);
+        utterance.lang = 'it-IT';
+        utterance.rate = 1.02;
+        utterance.pitch = 1.0;
+
+        const bestVoice = pickBestItalianVoice(window.speechSynthesis.getVoices());
+        if (bestVoice) utterance.voice = bestVoice;
+
+        utterance.onstart = () => {
+          isAiSpeakingRef.current = true;
+          setIsAiSpeaking(true);
+        };
+
+        const resumeAfterSpeech = () => {
+          isAiSpeakingRef.current = false;
+          setIsAiSpeaking(false);
+          scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
+        };
+
+        utterance.onend = resumeAfterSpeech;
+        utterance.onerror = resumeAfterSpeech;
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        isAiSpeakingRef.current = false;
+        setIsAiSpeaking(false);
+        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
+      }
+    },
+    [scheduleMicRestart, stopSpeechRecognition],
+  );
 
   const startLiveCamera = useCallback(async () => {
     stopCameraStream();
@@ -299,9 +406,9 @@ export function ProScanLiveModal({
     ) {
       setCameraStatus('error');
       setCameraError(
-        'Questo browser o ambiente non espone navigator.mediaDevices.getUserMedia. Apri l’URL diretto in HTTPS oppure scatta una foto reale qui sotto.',
+        'Questo browser non espone la fotocamera live. Apri l’URL diretto in HTTPS oppure scatta una foto qui sotto.',
       );
-      return;
+      return false;
     }
 
     try {
@@ -319,23 +426,25 @@ export function ProScanLiveModal({
         await videoRef.current.play().catch(() => {});
       }
       setCameraStatus('live');
+      return true;
     } catch (err) {
       const errName = (err as { name?: string })?.name || '';
       const errMsg = err instanceof Error ? err.message : String(err);
       let friendly = `${errName ? `${errName}: ` : ''}${errMsg || 'Accesso fotocamera non riuscito.'}`;
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
         friendly =
-          'Permesso fotocamera negato o bloccato dall’iframe. Concedi il permesso oppure scatta una foto reale per continuare la chiamata vocale.';
+          'Permesso fotocamera negato o bloccato dal frame di anteprima. Concedi il permesso su Safari oppure scatta una foto reale.';
       } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
         friendly =
-          'Nessuna fotocamera posteriore rilevata su questo dispositivo. Puoi scattare o caricare una foto reale e parlarne in chiamata.';
+          'Nessuna fotocamera posteriore rilevata. Scatta o carica una foto per analizzarla in chiamata.';
       }
       setCameraStatus('error');
       setCameraError(friendly);
+      return false;
     }
   }, [stopCameraStream]);
 
-  // Compresses current live <video> frame (or static photo) to lightweight JPEG (max 800px, quality 0.7)
+  // Compresses live <video> or static photo to lightweight JPEG (max 720px, quality 0.7)
   const captureCompressedFrame = useCallback(
     async (
       tapPoint?: { xPct: number; yPct: number },
@@ -364,13 +473,13 @@ export function ProScanLiveModal({
           ctx.strokeStyle = '#f59e0b';
           ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.006));
           ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(16, Math.min(w, h) * 0.055), 0, Math.PI * 2);
+          ctx.arc(cx, cy, Math.max(14, Math.min(w, h) * 0.055), 0, Math.PI * 2);
           ctx.stroke();
           ctx.beginPath();
-          ctx.moveTo(cx - 12, cy);
-          ctx.lineTo(cx + 12, cy);
-          ctx.moveTo(cx, cy - 12);
-          ctx.lineTo(cx, cy + 12);
+          ctx.moveTo(cx - 10, cy);
+          ctx.lineTo(cx + 10, cy);
+          ctx.moveTo(cx, cy - 10);
+          ctx.lineTo(cx, cy + 10);
           ctx.stroke();
           ctx.restore();
           annotatedDataUrl = canvas.toDataURL('image/jpeg', LIVE_FRAME_JPEG_QUALITY);
@@ -385,7 +494,12 @@ export function ProScanLiveModal({
       };
 
       const sourcePhoto = photoOverride || staticPhoto;
-      if (cameraStatus === 'live' && videoRef.current && videoRef.current.videoWidth > 0 && !photoOverride) {
+      if (
+        cameraStatus === 'live' &&
+        videoRef.current &&
+        videoRef.current.videoWidth > 0 &&
+        !photoOverride
+      ) {
         const v = videoRef.current;
         const { width, height } = computeCompressedDimensions(
           v.videoWidth,
@@ -420,54 +534,6 @@ export function ProScanLiveModal({
       return null;
     },
     [cameraStatus, staticPhoto],
-  );
-
-  // Speak naturally in Italian, pausing mic during playback and auto-resuming immediately onend
-  const speakItalianAndResume = useCallback(
-    (text: string) => {
-      const clean = text.trim();
-      if (!clean) {
-        scheduleMicRestart(180);
-        return;
-      }
-      if (!isAudioReplyOn || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        scheduleMicRestart(250);
-        return;
-      }
-
-      stopSpeechRecognition();
-
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(clean);
-        utterance.lang = 'it-IT';
-        utterance.rate = 1.03;
-        utterance.pitch = 1.0;
-
-        const bestVoice = pickBestItalianVoice(window.speechSynthesis.getVoices());
-        if (bestVoice) utterance.voice = bestVoice;
-
-        utterance.onstart = () => {
-          isAiSpeakingRef.current = true;
-          setIsAiSpeaking(true);
-        };
-
-        const resumeAfterSpeech = () => {
-          isAiSpeakingRef.current = false;
-          setIsAiSpeaking(false);
-          scheduleMicRestart(180);
-        };
-
-        utterance.onend = resumeAfterSpeech;
-        utterance.onerror = resumeAfterSpeech;
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        isAiSpeakingRef.current = false;
-        setIsAiSpeaking(false);
-        scheduleMicRestart(200);
-      }
-    },
-    [isAudioReplyOn, scheduleMicRestart, stopSpeechRecognition],
   );
 
   const sendTurnToDirector = useCallback(
@@ -579,7 +645,7 @@ export function ProScanLiveModal({
         const replyText = (stepRes.spokenReply || '').trim();
         if (replyText) {
           setLastAiReply(replyText);
-          setTranscriptHistory((prev) => [...prev, `Direttore: ${replyText}`]);
+          setTranscriptHistory((prev) => [...prev, `Capo Cantiere: ${replyText}`]);
         }
 
         isProcessingRef.current = false;
@@ -587,10 +653,7 @@ export function ProScanLiveModal({
         setPendingTapMarker(null);
         speakItalianAndResume(replyText);
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Errore di comunicazione con Gemini.';
+        const msg = err instanceof Error ? err.message : 'Errore di comunicazione con Gemini.';
         setErrorNotice(msg);
         setLastAiReply(msg);
         isProcessingRef.current = false;
@@ -618,7 +681,19 @@ export function ProScanLiveModal({
   }, [sendTurnToDirector]);
 
   const startListening = useCallback(() => {
-    if (!isOpenRef.current || !isMicEnabledRef.current || isAiSpeakingRef.current || isProcessingRef.current) {
+    const isNativeSpeaking =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      window.speechSynthesis.speaking;
+
+    if (
+      !isOpenRef.current ||
+      phaseRef.current !== 'call' ||
+      !isMicEnabledRef.current ||
+      isAiSpeakingRef.current ||
+      isNativeSpeaking ||
+      isProcessingRef.current
+    ) {
       return;
     }
 
@@ -627,7 +702,7 @@ export function ProScanLiveModal({
       setSpeechSupported(false);
       setIsListening(false);
       setShowTextBar(true);
-      setMicError('Riconoscimento vocale non supportato in questo browser. Usa la barra testo.');
+      setMicError('Dettatura non supportata in questo browser. Usa la tastiera.');
       return;
     }
 
@@ -637,7 +712,7 @@ export function ProScanLiveModal({
     try {
       const rec = new Ctor();
       rec.lang = 'it-IT';
-      rec.continuous = false; // Reliable Safari iOS hands-free loop
+      rec.continuous = false; // Reliable Safari iOS hands-free turn loop
       rec.interimResults = true;
 
       let finalPhrase = '';
@@ -667,7 +742,7 @@ export function ProScanLiveModal({
           setIsListening(false);
           setShowTextBar(true);
           setMicError(
-            `Microfono bloccato (${event.error}): premi "Parla ora" oppure scrivi nella barra testo.`,
+            `Microfono bloccato (${event.error}): usa "Premi per Parlare" o la tastiera.`,
           );
           stopSpeechRecognition();
         }
@@ -681,7 +756,7 @@ export function ProScanLiveModal({
           void sendTurnRef.current?.(spoken, { mode: 'voice_step' });
           return;
         }
-        scheduleMicRestart(160);
+        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
       };
 
       recognitionRef.current = rec;
@@ -697,9 +772,10 @@ export function ProScanLiveModal({
     startListeningRef.current = startListening;
   }, [startListening]);
 
-  // Open modal -> start live rear camera + immediate hands-free voice call
+  // Reset state cleanly on open -> ALWAYS show Briefing screen first (no auto hardware lock on iOS)
   useEffect(() => {
     if (!isOpen) {
+      clearTimers();
       stopCameraStream();
       stopSpeechRecognition();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -709,10 +785,17 @@ export function ProScanLiveModal({
     }
 
     const hasSpeech = Boolean(getSpeechRecognitionCtor());
+    setPhase('briefing');
+    phaseRef.current = 'briefing';
+    setCameraStatus('idle');
+    setCameraError(null);
+    setStaticPhoto(null);
     setSpeechSupported(hasSpeech);
     setShowTextBar(!hasSpeech);
     setIsMicEnabled(hasSpeech);
     isMicEnabledRef.current = hasSpeech;
+    setIsAiSpeaking(false);
+    isAiSpeakingRef.current = false;
 
     setArBoxes([]);
     setCapturedFrames([]);
@@ -731,25 +814,10 @@ export function ProScanLiveModal({
     setFollowUpQuestions([]);
     setCommandInput('');
     setLiveTranscript('');
-    setLastAiReply(
-      hasSpeech
-        ? 'In ascolto... inquadra la stanza o il guasto e parlami pure a mani libere.'
-        : 'Inquadra la zona e scrivi o tocca lo schermo per parlare con il Direttore Tecnico.',
-    );
-
-    void startLiveCamera();
-
-    // Auto-start hands-free listening immediately (ChatGPT Voice style)
-    const initTimer = hasSpeech
-      ? setTimeout(() => {
-          if (isOpenRef.current && isMicEnabledRef.current) {
-            startListeningRef.current?.();
-          }
-        }, 450)
-      : null;
+    setLastAiReply(PRO_SCAN_GREETING_IT);
 
     return () => {
-      if (initTimer) clearTimeout(initTimer);
+      clearTimers();
       stopCameraStream();
       stopSpeechRecognition();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -757,12 +825,52 @@ export function ProScanLiveModal({
       }
       setIsAiSpeaking(false);
     };
-  }, [isOpen, startLiveCamera, stopCameraStream, stopSpeechRecognition]);
+  }, [clearTimers, isOpen, stopCameraStream, stopSpeechRecognition]);
 
-  // Emergency Mute / Speak Now toggle
-  const handleToggleMuteOrSpeakNow = () => {
-    if (isAiSpeaking) {
-      // Interrupt AI speech immediately and listen right away
+  // EXPLICIT iOS SAFARI USER GESTURE HANDLER:
+  // 1. Unlock speechSynthesis synchronously inside click event with greeting
+  // 2. Initialize getUserMedia video-only rear camera (playsInline + autoPlay)
+  // 3. After 300ms delay, start SpeechRecognition (it-IT) if AI isn't speaking
+  const handleUnlockAndStartCall = () => {
+    setPhase('call');
+    phaseRef.current = 'call';
+    setErrorNotice(null);
+    setLastAiReply(PRO_SCAN_GREETING_IT);
+
+    const hasSpeech = Boolean(getSpeechRecognitionCtor());
+    setSpeechSupported(hasSpeech);
+    setShowTextBar(!hasSpeech);
+    setIsMicEnabled(hasSpeech);
+    isMicEnabledRef.current = hasSpeech;
+
+    // 1. Camera first (video only, playsInline + autoPlay)
+    void startLiveCamera();
+
+    // 2. Unlock window.speechSynthesis inside physical user gesture on iPhone Safari
+    if (isAudioReplyOnRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      speakItalianAndResume(PRO_SCAN_GREETING_IT);
+    }
+
+    // 3. After 300ms, initialize SpeechRecognition (respects isAiSpeaking pause guard)
+    if (hasSpeech) {
+      if (micUnlockTimerRef.current) clearTimeout(micUnlockTimerRef.current);
+      micUnlockTimerRef.current = setTimeout(() => {
+        if (
+          isOpenRef.current &&
+          phaseRef.current === 'call' &&
+          isMicEnabledRef.current &&
+          !isAiSpeakingRef.current &&
+          !isProcessingRef.current
+        ) {
+          startListeningRef.current?.();
+        }
+      }, CAMERA_TO_MIC_DELAY_MS);
+    }
+  };
+
+  // Tactile "Premi per Parlare / Interrompi AI" control
+  const handlePrimaryVoiceButton = () => {
+    if (isAiSpeaking || (typeof window !== 'undefined' && window.speechSynthesis?.speaking)) {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -774,7 +882,7 @@ export function ProScanLiveModal({
       return;
     }
 
-    if (isMicEnabled) {
+    if (isMicEnabled && isListening) {
       setIsMicEnabled(false);
       isMicEnabledRef.current = false;
       setLiveTranscript('');
@@ -787,9 +895,23 @@ export function ProScanLiveModal({
     }
   };
 
-  const handleFallbackPhotoFile = async (fileList: FileList | null) => {
+  const handlePhotoFile = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setErrorNotice(null);
+
+    // If user picks/snaps a real photo from Briefing screen, transition cleanly into call phase
+    if (phaseRef.current === 'briefing') {
+      setPhase('call');
+      phaseRef.current = 'call';
+      if (isAudioReplyOnRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     try {
       const prepared = await preparePhotoFromFile(fileList[0]);
       stopCameraStream();
@@ -815,7 +937,9 @@ export function ProScanLiveModal({
   const handleViewportTap = (e: React.PointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-hud-overlay="true"]')) return;
-    if (isProcessing || (cameraStatus !== 'live' && cameraStatus !== 'photo')) return;
+    if (phase !== 'call' || isProcessing || (cameraStatus !== 'live' && cameraStatus !== 'photo')) {
+      return;
+    }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const xPct = Math.min(92, Math.max(8, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
@@ -865,9 +989,7 @@ export function ProScanLiveModal({
       });
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? err.message
-          : 'Impossibile generare il preventivo tramite Gemini.';
+        err instanceof Error ? err.message : 'Impossibile generare il preventivo tramite Gemini.';
       setErrorNotice(msg);
       setIsDrawerExpanded(true);
     } finally {
@@ -897,14 +1019,14 @@ export function ProScanLiveModal({
 
   const voiceLabel =
     voiceState === 'thinking'
-      ? 'Analisi frame...'
+      ? 'Analisi'
       : voiceState === 'speaking'
-        ? 'Direttore parla...'
+        ? 'In risposta'
         : voiceState === 'listening'
-          ? 'In ascolto...'
+          ? 'In ascolto'
           : micError
             ? 'Mic bloccato'
-            : 'Muto';
+            : 'In pausa';
 
   const inIframe = isRunningInIframe();
 
@@ -912,9 +1034,9 @@ export function ProScanLiveModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="PRO SCAN LIVE Chiamata Vocale Continua"
+      aria-label="PRO SCAN LIVE"
       data-testid="pro-scan-live-modal"
-      className="fixed inset-0 z-50 h-[100dvh] w-screen overflow-hidden bg-[#050507] text-zinc-100"
+      className="fixed inset-0 z-50 h-[100dvh] w-screen overflow-hidden bg-[#09090b] text-zinc-100"
     >
       <canvas ref={hiddenCanvasRef} className="hidden" aria-hidden="true" />
 
@@ -926,7 +1048,7 @@ export function ProScanLiveModal({
         aria-label="Scatta foto reale con fotocamera"
         data-testid="pro-scan-fallback-camera-input"
         onChange={(e) => {
-          void handleFallbackPhotoFile(e.target.files);
+          void handlePhotoFile(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
@@ -937,463 +1059,572 @@ export function ProScanLiveModal({
         accept="image/*"
         aria-label="Carica foto reale dalla galleria"
         onChange={(e) => {
-          void handleFallbackPhotoFile(e.target.files);
+          void handlePhotoFile(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
       />
 
-      {/* FULL-SCREEN LIVE VIDEO / REAL PHOTO VIEWPORT */}
-      <div
-        data-testid="pro-scan-viewport"
-        onPointerDown={handleViewportTap}
-        className="absolute inset-0 h-full w-full cursor-crosshair select-none touch-none bg-black"
-      >
-        <video
-          ref={videoRef}
-          data-testid="pro-scan-live-video"
-          playsInline
-          autoPlay
-          muted
-          className={`h-full w-full object-cover pointer-events-none ${
-            cameraStatus === 'live' ? 'block' : 'hidden'
-          }`}
-        />
-
-        {cameraStatus === 'photo' && staticPhoto && (
-          <img
-            src={staticPhoto.dataUrl}
-            alt="Foto reale acquisita in chiamata"
-            data-testid="pro-scan-real-photo"
-            className="h-full w-full object-contain pointer-events-none"
-          />
-        )}
-
-        {cameraStatus === 'starting' && (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <Loader2 className="h-8 w-8 animate-spin text-amber-400" aria-hidden="true" />
-            <p className="text-sm font-semibold text-zinc-200">
-              Avvio chiamata video con Direttore Tecnico...
-            </p>
+      {/* PHASE 1: GUIDED PRE-CALL BRIEFING (Explicit iOS Safari hardware unlock) */}
+      {phase === 'briefing' && (
+        <div
+          data-testid="pro-scan-briefing"
+          className="animate-pro-view-in flex h-full w-full flex-col justify-between overflow-y-auto px-5 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+        >
+          <div className="mx-auto flex w-full max-w-lg items-center justify-between">
+            <span className="text-xs font-medium tracking-wide text-zinc-400">
+              PRO SCAN LIVE · {categoria}
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Chiudi PRO SCAN LIVE"
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-900/80 text-zinc-300 backdrop-blur-xl transition-all duration-150 hover:border-white/25 hover:text-zinc-100 active:scale-95"
+            >
+              <PhoneOff className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
-        )}
 
-        {cameraStatus === 'error' && (
-          <div
-            data-testid="pro-scan-camera-error"
-            className="flex h-full w-full flex-col items-center justify-center px-5 pt-14 pb-28 text-center"
-          >
-            <div className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-[#121215] p-5">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15">
-                <Video className="h-6 w-6 text-amber-400" aria-hidden="true" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="font-display text-lg font-bold text-zinc-100">
-                  Streaming video live non disponibile
-                </h2>
-                <p className="text-xs leading-relaxed text-zinc-300">{cameraError}</p>
-                {inIframe && (
-                  <p className="text-[11px] text-amber-300/90">
-                    Nell’anteprima iframe i permessi live possono essere limitati: puoi aprire l’URL diretto o scattare una foto reale qui sotto.
-                  </p>
-                )}
-              </div>
+          <div className="mx-auto my-auto w-full max-w-lg py-6">
+            <div className="space-y-2.5 text-left">
+              <p className="text-xs font-semibold text-amber-400">
+                Briefing rapido prima di iniziare
+              </p>
+              <h1 className="font-display text-3xl font-bold tracking-tight text-zinc-50 text-balance sm:text-4xl">
+                Come funziona PRO SCAN LIVE
+              </h1>
+              <p className="text-sm leading-relaxed text-zinc-400">
+                Su iPhone Safari lo sblocco di fotocamera e audio avviene con un tocco esplicito per garantire zero blocchi.
+              </p>
+            </div>
 
-              <div className="space-y-2.5 pt-1">
+            <ol className="mt-7 divide-y divide-white/10 rounded-2xl border border-white/10 bg-zinc-900/70 backdrop-blur-xl">
+              {BRIEFING_STEPS.map((step) => {
+                const Icon = step.icon;
+                return (
+                  <li key={step.num} className="flex items-start gap-4 p-4 sm:p-5">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/80 text-amber-400">
+                      <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-zinc-100">
+                        {step.num}. {step.title}
+                      </p>
+                      <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
+                        {step.detail}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <div className="mt-6 space-y-3">
+              <button
+                type="button"
+                data-testid="pro-scan-unlock-btn"
+                onClick={handleUnlockAndStartCall}
+                className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
+              >
+                <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Sblocca Camera e Avvia Chiamata</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => void startLiveCamera()}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/60 bg-amber-500/15 px-4 py-2.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  Riprova Fotocamera Live
-                </button>
-                <button
-                  type="button"
-                  data-testid="pro-scan-fallback-camera-btn"
+                  data-testid="pro-scan-briefing-photo-btn"
                   onClick={() => cameraInputRef.current?.click()}
-                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-extrabold text-zinc-950 hover:bg-amber-400"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
                 >
-                  <Camera className="h-4 w-4" aria-hidden="true" />
-                  Scatta Foto Reale (Avvia Chiamata)
+                  <Camera className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                  <span>Scatta foto</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-[#18181b] px-4 py-2 text-xs font-semibold text-zinc-200 hover:border-amber-500/60"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
                 >
-                  <ImagePlus className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                  Carica Foto dalla Galleria
+                  <ImagePlus className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                  <span>Galleria</span>
                 </button>
               </div>
             </div>
           </div>
-        )}
 
-        {(cameraStatus === 'live' || cameraStatus === 'photo') && (
-          <>
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/65 to-transparent" />
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/90 to-transparent" />
-
-            {pendingTapMarker && (
-              <div
-                data-testid="tap-inspect-marker"
-                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
-                style={{ left: `${pendingTapMarker.xPct}%`, top: `${pendingTapMarker.yPct}%` }}
-              >
-                <span className="absolute inset-0 flex h-12 w-12 animate-ping items-center justify-center rounded-full border-2 border-amber-400 bg-amber-500/20" />
-                <span className="relative flex h-12 w-12 items-center justify-center rounded-full border-2 border-amber-400 bg-black/50">
-                  <Loader2 className="h-5 w-5 animate-spin text-amber-400" aria-hidden="true" />
-                </span>
-              </div>
-            )}
-
-            {arBoxes.map((box, index) => (
-              <div
-                key={box.id ?? `ar-${index}`}
-                data-testid={index === arBoxes.length - 1 ? 'ar-highlight-box' : 'ar-highlight-secondary'}
-                className="pointer-events-none absolute rounded-xl border-2 border-emerald-400 bg-emerald-500/15 shadow-[0_0_24px_rgba(16,185,129,0.35)]"
-                style={{
-                  left: `${Math.min(76, Math.max(4, box.xPct))}%`,
-                  top: `${Math.min(58, Math.max(12, box.yPct))}%`,
-                  width: `${Math.min(88, Math.max(16, box.widthPct))}%`,
-                  height: `${Math.min(50, Math.max(16, box.heightPct))}%`,
-                }}
-              >
-                <div className="absolute bottom-2 left-2 inline-flex max-w-[92%] items-center gap-1 rounded-md bg-emerald-400 px-2 py-0.5 text-[11px] font-bold text-zinc-950 shadow">
-                  <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{box.label}</span>
-                </div>
-              </div>
-            ))}
-          </>
-        )}
-      </div>
-
-      {/* CLEAN TOP BAR */}
-      <header
-        data-hud-overlay="true"
-        className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-black/55 px-3 py-2 backdrop-blur-md pt-[max(0.5rem,env(safe-area-inset-top))]"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            data-testid="pro-scan-status-pill"
-            className="inline-flex items-center gap-2 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold tracking-wide text-amber-300 whitespace-nowrap"
-          >
-            <AmberSoundwave state={voiceState} />
-            <span data-testid="pro-scan-voice-status">{voiceLabel}</span>
-          </span>
-          {cameraStatus === 'photo' && (
-            <button
-              type="button"
-              onClick={() => void startLiveCamera()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 text-[10px] font-bold text-emerald-300 whitespace-nowrap"
-            >
-              <Video className="h-3 w-3" aria-hidden="true" />
-              Live
-            </button>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span
-            data-testid="live-receipt-total"
-            className="rounded-full bg-black/65 px-2.5 py-1 font-mono text-sm font-bold text-amber-400 tabular-nums"
-          >
-            {formatEuro(liveTotalEstimate)}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (isAudioReplyOn && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                window.speechSynthesis.cancel();
-              }
-              setIsAudioReplyOn((v) => !v);
-            }}
-            aria-label={isAudioReplyOn ? 'Disattiva voce AI' : 'Attiva voce AI'}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-zinc-200 hover:text-amber-400"
-          >
-            {isAudioReplyOn ? (
-              <Volume2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
-            ) : (
-              <VolumeX className="h-4 w-4 text-zinc-400" aria-hidden="true" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Chiudi chiamata PRO SCAN LIVE"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-red-600/85 text-white hover:bg-red-500"
-          >
-            <PhoneOff className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      {/* FLOATING CONVERSATION BUBBLE + QUICK REPLY PILLS */}
-      {(cameraStatus === 'live' || cameraStatus === 'photo') && !isDrawerExpanded && (
-        <div
-          data-hud-overlay="true"
-          className="absolute inset-x-3 bottom-[calc(min(22dvh,118px)+0.5rem)] z-20 mx-auto max-w-2xl space-y-2"
-        >
-          {/* Live Spoken Caption */}
-          {liveTranscript && (
-            <div className="rounded-xl border border-amber-400/50 bg-black/75 px-3 py-1.5 text-xs font-medium text-amber-200 backdrop-blur-md">
-              “{liveTranscript}”
-            </div>
-          )}
-
-          {/* Director Reply Caption (concise 2-3 sentences) */}
-          <div className="rounded-2xl border border-white/15 bg-black/75 px-3.5 py-2.5 backdrop-blur-md">
-            <p
-              data-testid="pro-scan-ai-reply"
-              className="text-xs leading-relaxed text-zinc-100"
-            >
-              <span className="mr-1.5 font-bold text-amber-400">Direttore:</span>
-              {errorNotice || lowVisibilityWarning || lastAiReply}
-            </p>
-            {followUpQuestions.length > 0 && (
-              <div
-                data-testid="expert-followup-pills"
-                className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
-              >
-                {followUpQuestions[0].options.map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    disabled={isProcessing || isFinalizing}
-                    onClick={() =>
-                      void sendTurnToDirector(`${followUpQuestions[0].question} → ${opt}`, {
-                        mode: 'voice_step',
-                      })
-                    }
-                    className="shrink-0 whitespace-nowrap rounded-lg border border-amber-400/55 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500 hover:text-zinc-950 disabled:opacity-50"
-                  >
-                    {opt}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {showTextBar && (
-            <form onSubmit={handleSubmitCommand} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                enterKeyHint="send"
-                value={commandInput}
-                onChange={(e) => setCommandInput(e.target.value)}
-                placeholder="Scrivi o detta con la tastiera..."
-                aria-label="Messaggio vocale o testuale per il Direttore Tecnico"
-                className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-white/25 bg-black/85 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-400 focus:border-amber-400 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={isProcessing || isFinalizing || !commandInput.trim()}
-                aria-label="Invia al Direttore Tecnico"
-                className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl bg-amber-500 text-zinc-950 disabled:opacity-40"
-              >
-                {isProcessing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Send className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-            </form>
-          )}
+          <p className="mx-auto max-w-lg text-center text-[11px] text-zinc-500">
+            Audio e video non vengono registrati: inviamo solo singoli fotogrammi compressi (max 720px) per la stima tecnica.
+          </p>
         </div>
       )}
 
-      {/* COMPACT BOTTOM CALL & RECEIPT DRAWER */}
-      <section
-        data-hud-overlay="true"
-        data-testid="pro-scan-bottom-drawer"
-        className={`absolute inset-x-0 bottom-0 z-20 flex flex-col border-t border-white/15 bg-black/85 backdrop-blur-lg transition-all duration-300 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${
-          isDrawerExpanded ? 'max-h-[72dvh]' : 'max-h-[22dvh]'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1.5 sm:px-5">
-          <div className="min-w-0 flex-1">
-            {errorNotice ? (
-              <p
-                data-testid="pro-scan-real-error"
-                className="flex items-center gap-1.5 truncate text-xs font-semibold text-red-300"
+      {/* PHASE 2: ACTIVE VIDEO & VOICE CALL */}
+      {phase === 'call' && (
+        <>
+          {/* FULL-SCREEN LIVE VIDEO / REAL PHOTO VIEWPORT */}
+          <div
+            data-testid="pro-scan-viewport"
+            onPointerDown={handleViewportTap}
+            className="absolute inset-0 h-full w-full cursor-crosshair select-none touch-none bg-black"
+          >
+            <video
+              ref={videoRef}
+              data-testid="pro-scan-live-video"
+              playsInline
+              autoPlay
+              muted
+              className={`h-full w-full object-cover pointer-events-none ${
+                cameraStatus === 'live' ? 'block' : 'hidden'
+              }`}
+            />
+
+            {cameraStatus === 'photo' && staticPhoto && (
+              <img
+                src={staticPhoto.dataUrl}
+                alt="Foto acquisita in chiamata"
+                data-testid="pro-scan-real-photo"
+                className="h-full w-full object-contain pointer-events-none"
+              />
+            )}
+
+            {cameraStatus === 'starting' && (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
+                <Loader2 className="h-7 w-7 animate-spin text-amber-400" aria-hidden="true" />
+                <p className="text-sm font-medium text-zinc-300">
+                  Attivazione fotocamera posteriore...
+                </p>
+              </div>
+            )}
+
+            {cameraStatus === 'error' && (
+              <div
+                data-testid="pro-scan-camera-error"
+                className="flex h-full w-full flex-col items-center justify-center px-5 pt-16 pb-32 text-center"
               >
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
-                <span className="truncate">{errorNotice}</span>
-              </p>
-            ) : detectedElementName ? (
-              <p data-testid="detected-element-text" className="truncate text-xs text-emerald-300">
-                <span className="font-bold">Rilevato:</span> {detectedElementName}
-              </p>
-            ) : micError ? (
-              <p className="truncate text-xs text-amber-300">{micError}</p>
-            ) : (
-              <p className="truncate text-xs text-zinc-300">
-                {receiptItems.length > 0
-                  ? `${receiptItems.length} voci reali aggiunte al preventivo`
-                  : 'Chiamata vocale continua attiva · tocca un punto per ispezionare'}
-              </p>
+                <div className="w-full max-w-md space-y-5 rounded-2xl border border-white/10 bg-zinc-900/85 p-6 backdrop-blur-xl">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-zinc-950 text-amber-400">
+                    <Video className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="font-display text-lg font-semibold text-zinc-100">
+                      Video live non disponibile
+                    </h2>
+                    <p className="text-xs leading-relaxed text-zinc-400">{cameraError}</p>
+                    {inIframe && (
+                      <p className="text-[11px] text-amber-300/90">
+                        Se sei nell&apos;anteprima iframe, puoi usare subito la fotocamera nativa qui sotto.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      data-testid="pro-scan-fallback-camera-btn"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
+                    >
+                      <Camera className="h-4 w-4" aria-hidden="true" />
+                      <span>Scatta foto con fotocamera</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startLiveCamera()}
+                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-200 transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      <span>Riprova video live</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-300 transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                      <span>Carica dalla galleria</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(cameraStatus === 'live' || cameraStatus === 'photo') && (
+              <>
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/75 to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/92 via-black/45 to-transparent" />
+
+                {pendingTapMarker && (
+                  <div
+                    data-testid="tap-inspect-marker"
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                    style={{ left: `${pendingTapMarker.xPct}%`, top: `${pendingTapMarker.yPct}%` }}
+                  >
+                    <span className="absolute inset-0 flex h-12 w-12 animate-ping items-center justify-center rounded-full border border-amber-400/70 bg-amber-500/15" />
+                    <span className="relative flex h-12 w-12 items-center justify-center rounded-full border border-amber-400 bg-zinc-950/60 backdrop-blur-sm">
+                      <Crosshair className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                    </span>
+                  </div>
+                )}
+
+                {arBoxes.map((box, index) => (
+                  <div
+                    key={box.id ?? `ar-${index}`}
+                    data-testid={index === arBoxes.length - 1 ? 'ar-highlight-box' : 'ar-highlight-secondary'}
+                    className="pointer-events-none absolute rounded-xl border border-emerald-400/90 bg-emerald-500/10"
+                    style={{
+                      left: `${Math.min(76, Math.max(4, box.xPct))}%`,
+                      top: `${Math.min(58, Math.max(14, box.yPct))}%`,
+                      width: `${Math.min(88, Math.max(16, box.widthPct))}%`,
+                      height: `${Math.min(48, Math.max(16, box.heightPct))}%`,
+                    }}
+                  >
+                    <div className="absolute bottom-2 left-2 inline-flex max-w-[92%] items-center rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-zinc-950">
+                      <span className="truncate">{box.label}</span>
+                    </div>
+                  </div>
+                ))}
+              </>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsDrawerExpanded((v) => !v)}
-            aria-expanded={isDrawerExpanded}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-zinc-100 hover:border-amber-400/60"
+          {/* TOP BAR WITH DYNAMIC ISLAND SOUNDWAVE */}
+          <header
+            data-hud-overlay="true"
+            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-3 py-2.5 pt-[max(0.6rem,env(safe-area-inset-top))]"
           >
-            {isDrawerExpanded ? (
-              <>
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                Riduci
-              </>
-            ) : (
-              <>
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                Voci ({receiptItems.length})
-              </>
-            )}
-          </button>
-        </div>
+            {/* Dynamic Island centered/left indicator */}
+            <div
+              data-testid="pro-scan-status-pill"
+              className="inline-flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-white/10 bg-zinc-950/85 px-3.5 backdrop-blur-xl"
+            >
+              <DynamicIslandWave state={voiceState} />
+              <span
+                data-testid="pro-scan-voice-status"
+                className="truncate text-xs font-medium text-zinc-100 whitespace-nowrap"
+              >
+                {voiceLabel}
+              </span>
+            </div>
 
-        {/* Emergency Mute / Speak Now + Keyboard + Finish */}
-        <div className="flex items-center gap-2 px-3 pb-2 sm:px-5">
-          <button
-            type="button"
-            data-testid="pro-scan-mute-speak-btn"
-            onClick={handleToggleMuteOrSpeakNow}
-            className={`inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[11px] font-extrabold uppercase tracking-wide whitespace-nowrap transition-colors sm:text-xs ${
-              isAiSpeaking
-                ? 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
-                : isMicEnabled
-                  ? 'border border-amber-500/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                  : 'border border-red-500/60 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                data-testid="live-receipt-total"
+                className="inline-flex h-10 items-center rounded-full border border-white/10 bg-zinc-950/85 px-3 font-mono text-xs font-semibold text-amber-400 tabular-nums backdrop-blur-xl"
+              >
+                {formatEuro(liveTotalEstimate)}
+              </span>
+
+              {cameraStatus === 'photo' && (
+                <button
+                  type="button"
+                  onClick={() => void startLiveCamera()}
+                  aria-label="Torna al video live"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-zinc-950/85 px-3 text-xs font-medium text-emerald-300 backdrop-blur-xl transition-all duration-150 active:scale-95"
+                >
+                  <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Live</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isAudioReplyOn && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                  setIsAudioReplyOn((v) => !v);
+                }}
+                aria-label={isAudioReplyOn ? 'Disattiva audio risposta' : 'Attiva audio risposta'}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/85 text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-95"
+              >
+                {isAudioReplyOn ? (
+                  <Volume2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Chiudi chiamata PRO SCAN LIVE"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-red-600 text-white transition-all duration-150 hover:bg-red-500 active:scale-95"
+              >
+                <PhoneOff className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          {/* FLOATING CAPO CANTIERE TRANSCRIPT & QUICK OPTIONS */}
+          {(cameraStatus === 'live' || cameraStatus === 'photo') && !isDrawerExpanded && (
+            <div
+              data-hud-overlay="true"
+              className="animate-pro-view-in absolute inset-x-3 bottom-[calc(min(24dvh,132px)+0.5rem)] z-20 mx-auto max-w-xl space-y-2"
+            >
+              {liveTranscript && (
+                <div className="rounded-xl border border-amber-500/35 bg-zinc-950/85 px-3.5 py-2 text-xs text-amber-200 backdrop-blur-xl">
+                  “{liveTranscript}”
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-white/10 bg-zinc-900/80 px-4 py-3 backdrop-blur-xl">
+                <p
+                  data-testid="pro-scan-ai-reply"
+                  className="text-xs leading-relaxed text-zinc-100"
+                >
+                  <span className="mr-1.5 font-semibold text-amber-400">Capo Cantiere:</span>
+                  {errorNotice || lowVisibilityWarning || lastAiReply}
+                </p>
+
+                {followUpQuestions.length > 0 && (
+                  <div
+                    data-testid="expert-followup-pills"
+                    className="mt-2.5 flex flex-wrap gap-1.5"
+                  >
+                    {followUpQuestions[0].options.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={isProcessing || isFinalizing}
+                        onClick={() =>
+                          void sendTurnToDirector(`${followUpQuestions[0].question} → ${opt}`, {
+                            mode: 'voice_step',
+                          })
+                        }
+                        className="min-h-[34px] rounded-lg border border-white/15 bg-zinc-950/80 px-2.5 py-1 text-[11px] font-medium text-zinc-100 transition-all duration-150 hover:border-amber-500/60 hover:text-amber-300 active:scale-95 disabled:opacity-50"
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {showTextBar && (
+                <form onSubmit={handleSubmitCommand} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    enterKeyHint="send"
+                    value={commandInput}
+                    onChange={(e) => setCommandInput(e.target.value)}
+                    placeholder="Scrivi o detta con la tastiera..."
+                    aria-label="Messaggio per il Capo Cantiere"
+                    className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-white/15 bg-zinc-950/90 px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 backdrop-blur-xl focus:border-amber-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isProcessing || isFinalizing || !commandInput.trim()}
+                    aria-label="Invia messaggio"
+                    className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-amber-500 text-zinc-950 transition-all duration-150 active:scale-95 disabled:opacity-40"
+                  >
+                    {isProcessing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* BOTTOM GLASS CALL BAR & LIVE RECEIPT DRAWER */}
+          <section
+            data-hud-overlay="true"
+            data-testid="pro-scan-bottom-drawer"
+            className={`absolute inset-x-0 bottom-0 z-20 flex flex-col border-t border-white/10 bg-zinc-950/88 backdrop-blur-xl transition-all duration-300 pb-[max(0.6rem,env(safe-area-inset-bottom))] ${
+              isDrawerExpanded ? 'max-h-[72dvh]' : 'max-h-[24dvh]'
             }`}
           >
-            {isAiSpeaking ? (
-              <>
-                <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Parla ora</span>
-              </>
-            ) : isMicEnabled ? (
-              <>
-                <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Muto</span>
-              </>
-            ) : (
-              <>
-                <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Parla ora</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            aria-label={showTextBar ? 'Nascondi tastiera' : 'Scrivi domanda'}
-            onClick={() => setShowTextBar((v) => !v)}
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-amber-400"
-          >
-            <Keyboard className="h-4 w-4" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            disabled={
-              isFinalizing ||
-              (capturedFrames.length === 0 &&
-                receiptItems.length === 0 &&
-                transcriptHistory.length === 0 &&
-                cameraStatus !== 'live' &&
-                cameraStatus !== 'photo')
-            }
-            onClick={() => void handleFinishCall()}
-            className="inline-flex h-11 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 text-[11px] font-extrabold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap sm:text-xs"
-          >
-            {isFinalizing ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                <span>Creo...</span>
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Genera Preventivo</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {isDrawerExpanded && (
-          <div className="space-y-3 overflow-y-auto border-t border-white/10 px-3 py-3 sm:px-5">
-            {errorNotice && (
-              <div className="rounded-xl border border-red-500/40 bg-red-950/35 p-3 text-xs leading-relaxed text-red-200">
-                <strong className="font-bold text-red-300">Errore tecnico reale: </strong>
-                {errorNotice}
+            <div className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 sm:px-5">
+              <div className="min-w-0 flex-1">
+                {errorNotice ? (
+                  <p
+                    data-testid="pro-scan-real-error"
+                    className="flex items-center gap-1.5 truncate text-xs font-medium text-red-300"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                    <span className="truncate">{errorNotice}</span>
+                  </p>
+                ) : detectedElementName ? (
+                  <p data-testid="detected-element-text" className="truncate text-xs text-emerald-300">
+                    <span className="font-semibold">Rilevato:</span> {detectedElementName}
+                  </p>
+                ) : micError ? (
+                  <p className="truncate text-xs text-amber-300">{micError}</p>
+                ) : (
+                  <p className="truncate text-xs text-zinc-400">
+                    {receiptItems.length > 0
+                      ? `${receiptItems.length} voci aggiunte · ${formatEuro(liveTotalEstimate)}`
+                      : 'Tocca un punto sullo schermo per ispezionarlo'}
+                  </p>
+                )}
               </div>
-            )}
 
-            <div className="rounded-xl border border-white/10 bg-black/50 p-3">
-              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-300">
-                <span>Voci Reali Preventivo ({receiptItems.length})</span>
-                <span className="font-mono text-amber-400">{formatEuro(liveTotalEstimate)}</span>
-              </div>
-              {receiptItems.length === 0 ? (
-                <p className="mt-1.5 text-xs text-zinc-400">
-                  Nessuna voce ancora inserita. Rispondi alle domande del Direttore Tecnico per aggiungerle in tempo reale.
-                </p>
-              ) : (
-                <div className="mt-2 space-y-1.5 text-xs">
-                  {receiptItems.map((item) => (
-                    <div key={item.id} className="flex items-center justify-between gap-2 text-zinc-200">
-                      <span className="min-w-0 truncate">
-                        {item.nome} ({item.quantita} {item.unita})
-                      </span>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="font-mono tabular-nums text-zinc-300">
-                          {formatEuro(item.quantita * item.prezzoUnitario)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={`Rimuovi ${item.nome}`}
-                          onClick={() =>
-                            setReceiptItems((prev) => prev.filter((i) => i.id !== item.id))
-                          }
-                          className="rounded p-1 text-zinc-400 hover:bg-red-950 hover:text-red-400"
+              <button
+                type="button"
+                onClick={() => setIsDrawerExpanded((v) => !v)}
+                aria-expanded={isDrawerExpanded}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/25"
+              >
+                {isDrawerExpanded ? (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    Riduci
+                  </>
+                ) : (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    Voci ({receiptItems.length})
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Tactile Call Controls */}
+            <div className="flex items-center gap-2 px-3.5 pb-2 sm:px-5">
+              <button
+                type="button"
+                data-testid="pro-scan-mute-speak-btn"
+                onClick={handlePrimaryVoiceButton}
+                className={`inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold whitespace-nowrap transition-all duration-150 active:scale-[0.98] ${
+                  isAiSpeaking
+                    ? 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
+                    : isMicEnabled && isListening
+                      ? 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                      : 'border border-white/15 bg-zinc-900 text-zinc-100 hover:border-amber-500/50'
+                }`}
+              >
+                {isAiSpeaking ? (
+                  <>
+                    <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Interrompi AI</span>
+                  </>
+                ) : isMicEnabled && isListening ? (
+                  <>
+                    <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Muto</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Premi per Parlare</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-label={showTextBar ? 'Nascondi tastiera' : 'Scrivi messaggio'}
+                onClick={() => setShowTextBar((v) => !v)}
+                className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-zinc-900 text-zinc-300 transition-all duration-150 hover:border-white/25 hover:text-zinc-100 active:scale-95"
+              >
+                <Keyboard className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  isFinalizing ||
+                  (capturedFrames.length === 0 &&
+                    receiptItems.length === 0 &&
+                    transcriptHistory.length === 0 &&
+                    cameraStatus !== 'live' &&
+                    cameraStatus !== 'photo')
+                }
+                onClick={() => void handleFinishCall()}
+                className="inline-flex h-12 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40 whitespace-nowrap"
+              >
+                {isFinalizing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Generazione...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Crea Preventivo</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {isDrawerExpanded && (
+              <div className="space-y-3 overflow-y-auto border-t border-white/10 px-3.5 py-3 sm:px-5">
+                {errorNotice && (
+                  <div className="rounded-xl border border-red-500/35 bg-red-950/30 p-3 text-xs leading-relaxed text-red-200">
+                    <strong className="font-semibold text-red-300">Errore API: </strong>
+                    {errorNotice}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-3.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+                    <span>Voci rilevate ({receiptItems.length})</span>
+                    <span className="font-mono text-amber-400 tabular-nums">
+                      {formatEuro(liveTotalEstimate)}
+                    </span>
+                  </div>
+                  {receiptItems.length === 0 ? (
+                    <p className="mt-1.5 text-xs text-zinc-400">
+                      Nessuna voce ancora inserita. Rispondi alle domande tecniche per aggiungerle automaticamente.
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 divide-y divide-white/5 text-xs">
+                      {receiptItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 py-2 text-zinc-200"
                         >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {totalLaborHours > 0 && (
-                    <div className="flex items-center justify-between border-t border-white/10 pt-1 text-zinc-400">
-                      <span>Manodopera ({totalLaborHours}h)</span>
-                      <span className="font-mono tabular-nums">
-                        {formatEuro(totalLaborHours * hourlyRate)}
-                      </span>
+                          <span className="min-w-0 truncate">
+                            {item.nome} ({item.quantita} {item.unita})
+                          </span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono text-zinc-300 tabular-nums">
+                              {formatEuro(item.quantita * item.prezzoUnitario)}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Rimuovi ${item.nome}`}
+                              onClick={() =>
+                                setReceiptItems((prev) => prev.filter((i) => i.id !== item.id))
+                              }
+                              className="rounded p-1 text-zinc-500 hover:bg-red-950/60 hover:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {totalLaborHours > 0 && (
+                        <div className="flex items-center justify-between pt-2 text-zinc-400">
+                          <span>Manodopera stimata ({totalLaborHours} h)</span>
+                          <span className="font-mono tabular-nums">
+                            {formatEuro(totalLaborHours * hourlyRate)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            {transcriptHistory.length > 0 && (
-              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 space-y-1 text-xs text-zinc-300">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
-                  Trascrizione Chiamata
-                </p>
-                {transcriptHistory.slice(-6).map((line, i) => (
-                  <p key={i} className="leading-snug">
-                    {line}
-                  </p>
-                ))}
+                {transcriptHistory.length > 0 && (
+                  <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-950/70 p-3.5 text-xs text-zinc-300">
+                    <p className="text-[11px] font-semibold text-amber-400">
+                      Trascrizione recente
+                    </p>
+                    {transcriptHistory.slice(-6).map((line, i) => (
+                      <p key={i} className="leading-snug text-zinc-300">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
-      </section>
+          </section>
+        </>
+      )}
     </div>
   );
 }

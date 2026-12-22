@@ -1,4 +1,4 @@
-import { Check, CreditCard, ShieldCheck, Sparkles, TrendingUp, X } from 'lucide-react';
+import { ArrowUpRight, Check, CreditCard, ShieldCheck, TrendingUp, X } from 'lucide-react';
 import { FREE_QUOTE_LIMIT, PRO_PRICE_EUR_MONTH, PRO_SCAN_FREE_TRIALS } from '../utils/quoteMath';
 
 interface PaywallModalProps {
@@ -36,7 +36,7 @@ export function PaywallModal({
       aria-labelledby="paywall-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto"
     >
-      <div className="my-auto w-full max-w-xl rounded-xl border border-zinc-800 bg-[#18181b] p-6 shadow-2xl md:p-8">
+      <div className="animate-pro-view-in my-auto w-full max-w-xl rounded-2xl border border-white/10 bg-zinc-900/90 p-6 backdrop-blur-xl shadow-2xl md:p-8">
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-amber-500">
@@ -130,10 +130,10 @@ export function PaywallModal({
             <button
               type="button"
               onClick={onActivatePro}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
             >
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              Attiva EDILIX PRO — €{PRO_PRICE_EUR_MONTH}/mese
+              <span>Attiva EDILIX PRO — €{PRO_PRICE_EUR_MONTH}/mese</span>
+              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>

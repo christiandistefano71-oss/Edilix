@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   Award,
   CheckCircle2,
   Copy,
@@ -9,7 +10,6 @@ import {
   PenTool,
   Percent,
   Search,
-  Sparkles,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
@@ -179,61 +179,61 @@ export function HistoryView({
       <section
         data-testid="executive-dashboard"
         aria-label="Dashboard Executive"
-        className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"
+        className="animate-pro-view-in grid gap-3 md:grid-cols-2 xl:grid-cols-4"
       >
-        <div className="rounded-xl border border-amber-500/40 bg-[#18181b] p-4">
+        <div className="rounded-2xl border border-white/10 bg-zinc-900/75 p-4 backdrop-blur-xl">
           <div className="flex items-center justify-between text-xs font-medium text-amber-400">
             <span>Valore Economico Generato</span>
             <TrendingUp className="h-4 w-4" aria-hidden="true" />
           </div>
           <p
             data-testid="exec-generated-value"
-            className="mt-2 font-mono text-2xl font-bold text-zinc-100 tabular-nums"
+            className="mt-2 font-mono text-2xl font-semibold text-zinc-50 tabular-nums"
           >
             {formatEuro(execMetrics.totalGeneratedValue)}
           </p>
-          <p className="mt-1 text-[11px] text-zinc-400">
+          <p className="mt-1 text-[11px] text-zinc-400 tabular-nums">
             Mese: <span className="font-mono text-zinc-200">{formatEuro(crmStats.monthlyRevenue)}</span> · Conv. {crmStats.conversionPct}%
           </p>
         </div>
 
-        <div className="rounded-xl border border-emerald-500/35 bg-[#18181b] p-4">
+        <div className="rounded-2xl border border-white/10 bg-zinc-900/75 p-4 backdrop-blur-xl">
           <div className="flex items-center justify-between text-xs font-medium text-emerald-400">
             <span>Margine Netto (dopo sconti)</span>
             <Percent className="h-4 w-4" aria-hidden="true" />
           </div>
           <p
             data-testid="exec-net-margin"
-            className="mt-2 font-mono text-2xl font-bold text-emerald-300 tabular-nums"
+            className="mt-2 font-mono text-2xl font-semibold text-emerald-300 tabular-nums"
           >
             {formatEuro(execMetrics.netMarginAfterDiscount)}
           </p>
-          <p className="mt-1 text-[11px] text-zinc-400">
+          <p className="mt-1 text-[11px] text-zinc-400 tabular-nums">
             Margine <strong className="font-mono text-emerald-300">{execMetrics.netMarginPct}%</strong> · Sconti -{formatEuro(execMetrics.totalDiscountGiven)}
           </p>
         </div>
 
-        <div className="rounded-xl border border-zinc-800 bg-[#18181b] p-4">
+        <div className="rounded-2xl border border-white/10 bg-zinc-900/75 p-4 backdrop-blur-xl">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-300">
             <span>Portafoglio Confermato</span>
             <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
           </div>
           <p
             data-testid="crm-confirmed-revenue"
-            className="mt-2 font-mono text-2xl font-bold text-zinc-100 tabular-nums"
+            className="mt-2 font-mono text-2xl font-semibold text-zinc-50 tabular-nums"
           >
             {formatEuro(crmStats.confirmedTotalRevenue)}
           </p>
-          <p className="mt-1 text-[11px] text-zinc-400">
+          <p className="mt-1 text-[11px] text-zinc-400 tabular-nums">
             {crmStats.approvedCount} approvati · {crmStats.completedCount} completati · {crmStats.pendingCount} in attesa
           </p>
         </div>
 
-        <div className="rounded-xl border border-amber-500/45 bg-gradient-to-br from-amber-500/15 via-[#18181b] to-[#18181b] p-4 flex flex-col justify-between">
+        <div className="flex flex-col justify-between rounded-2xl border border-amber-500/35 bg-zinc-900/80 p-4 backdrop-blur-xl">
           <div>
-            <div className="flex items-center justify-between text-xs font-bold text-amber-400">
-              <span>{isPro ? 'Piano PRO Attivo' : `Piano PRO · €${PRO_PRICE_EUR_MONTH}/mese`}</span>
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            <div className="flex items-center justify-between text-xs font-semibold text-amber-400">
+              <span>{isPro ? 'Piano PRO attivo' : `Piano PRO · €${PRO_PRICE_EUR_MONTH}/m`}</span>
+              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
             </div>
             <p
               data-testid="exec-pro-counters"
@@ -251,7 +251,7 @@ export function HistoryView({
             <button
               type="button"
               onClick={onOpenPaywall}
-              className="mt-2.5 inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-zinc-950 hover:bg-amber-400"
+              className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
             >
               Attiva PRO (€{PRO_PRICE_EUR_MONTH}/mese)
             </button>

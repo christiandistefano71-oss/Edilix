@@ -248,22 +248,19 @@ export function QuoteResultView({
   return (
     <>
       {/* Interactive Screen Editor */}
-      <div className="space-y-6 no-print">
+      <div className="animate-pro-view-in space-y-6 no-print">
         {/* Top Action Strip */}
-        <div className="flex flex-col gap-4 border-b border-zinc-800 pb-5 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-col gap-4 border-b border-white/10 pb-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={onBackToNew}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#18181b] px-3.5 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-zinc-900/75 px-3.5 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 hover:text-zinc-50 active:scale-[0.98]"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Nuova Analisi
+              Nuovo sopralluogo
             </button>
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-              <span className="inline-flex h-5 items-center rounded bg-amber-500 px-1.5 font-mono text-[10px] font-bold text-zinc-950">
-                Sezione 3
-              </span>
               <span className="font-mono font-semibold text-amber-400 tabular-nums">
                 {quote.numeroPreventivo}
               </span>
@@ -276,16 +273,16 @@ export function QuoteResultView({
               value={effectiveStatus}
               aria-label="Stato preventivo"
               onChange={(e) => patchQuote({ status: e.target.value as QuoteStatus })}
-              className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none ${
+              className={`min-h-[38px] rounded-xl border px-2.5 py-1 text-xs font-semibold focus:outline-none ${
                 effectiveStatus === 'completato'
-                  ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                  ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
                   : effectiveStatus === 'approvato'
-                    ? 'border-amber-500/50 bg-amber-950/40 text-amber-300'
-                    : 'border-zinc-700 bg-[#18181b] text-zinc-300'
+                    ? 'border-amber-500/40 bg-amber-950/35 text-amber-300'
+                    : 'border-white/10 bg-zinc-900/80 text-zinc-300'
               }`}
             >
               <option value="in_attesa">In Attesa</option>
-              <option value="approvato">Approvato ✓</option>
+              <option value="approvato">Approvato</option>
               <option value="completato">Lavoro Completato</option>
             </select>
           </div>
@@ -437,7 +434,7 @@ export function QuoteResultView({
         )}
 
         {/* Editable Header Metadata & Photos */}
-        <section className="rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6 space-y-5">
+        <section className="space-y-5 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl md:p-6">
           <div className="grid gap-4 md:grid-cols-3">
             <div className="md:col-span-3">
               <label htmlFor="quote-title" className="block text-xs font-medium text-zinc-400 mb-1.5">
@@ -504,14 +501,14 @@ export function QuoteResultView({
         </section>
 
         {/* Editable Materials Table + Direct Supplier Links */}
-        <section className="rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6 space-y-4">
+        <section className="space-y-4 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl md:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="font-display text-base font-semibold text-zinc-100">
-                Lista Materiali e Ricambi
+              <h2 className="font-display text-base font-semibold text-zinc-50">
+                Lista materiali e ricambi
               </h2>
               <p className="text-xs text-zinc-400">
-                Prezzi medi di mercato. Apri la ricerca diretta su <strong className="text-amber-400">{activeSupplierLabel}</strong> per verificare disponibilità e acquisto.
+                Verifica prezzi e disponibilità direttamente su <strong className="text-amber-400">{activeSupplierLabel}</strong>, poi raccogli la firma in basso.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -788,7 +785,7 @@ export function QuoteResultView({
         </section>
 
         {/* Video Guide Tecniche YouTube */}
-        <section className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-[#18181b] p-5 sm:flex-row sm:items-center sm:justify-between md:p-6">
+        <section className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between md:p-6">
           <div className="flex items-start gap-3">
             <PlayCircle className="mt-0.5 h-6 w-6 shrink-0 text-red-500" aria-hidden="true" />
             <div>
@@ -815,7 +812,7 @@ export function QuoteResultView({
 
         {/* Labor, Markup, Discount, VAT & Totals Grid */}
         <div className="grid gap-6 lg:grid-cols-12">
-          <section className="rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6 space-y-5 lg:col-span-7">
+          <section className="space-y-5 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl md:p-6 lg:col-span-7">
             <h2 className="font-display text-base font-semibold text-zinc-100">
               Manodopera, Ricarico, Sconto e Note
             </h2>
@@ -932,7 +929,7 @@ export function QuoteResultView({
             </div>
           </section>
 
-          <section className="rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6 flex flex-col justify-between lg:col-span-5">
+          <section className="flex flex-col justify-between rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl md:p-6 lg:col-span-5">
             <div>
               <h2 className="font-display text-base font-semibold text-zinc-100">
                 Riepilogo Economico
@@ -1003,7 +1000,7 @@ export function QuoteResultView({
         {/* Client Digital Signature Section */}
         <section
           id="sezione-firma-cliente"
-          className="scroll-mt-20 rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6"
+          className="scroll-mt-20 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl md:p-6"
         >
           <SignaturePad
             value={quote.firmaDataUrl}

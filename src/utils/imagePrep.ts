@@ -6,7 +6,7 @@ export interface PreparedPhoto {
   name: string;
 }
 
-const MAX_DIMENSION = 800;
+const MAX_DIMENSION = 720;
 const JPEG_QUALITY = 0.7;
 
 function drawImageToJpegBase64(img: HTMLImageElement): { dataBase64: string; previewUrl: string } {

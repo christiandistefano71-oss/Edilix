@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   Camera,
   ClipboardList,
   ExternalLink,
@@ -11,7 +12,6 @@ import {
   Percent,
   PlayCircle,
   Radio,
-  Sparkles,
   Stethoscope,
   Trash2,
   Wrench,
@@ -168,15 +168,15 @@ export function NewAnalysisView({
   const proScanRemaining = getProScanTrialsRemaining(proScanTrialsUsed, isPro);
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
+    <form onSubmit={handleSubmit} className="animate-pro-view-in space-y-5">
       {/* Compact Header & 3-Mode Selector */}
-      <div className="space-y-3 border-b border-zinc-800 pb-5">
+      <div className="space-y-4 border-b border-white/10 pb-5">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-zinc-100 md:text-3xl text-balance">
-            Nuovo Sopralluogo Guidato
+          <h1 className="font-display text-2xl font-bold tracking-tight text-zinc-50 md:text-3xl text-balance">
+            Nuovo Sopralluogo
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Imposta lavoro e fornitore nella Sezione 1, acquisisci foto o chiamata AR nella Sezione 2, poi chiudi nella Sezione 3.
+            Imposta mestiere e fornitore, acquisisci 1–3 foto o avvia PRO SCAN LIVE, poi chiudi con firma e PDF A4.
           </p>
         </div>
 
@@ -185,10 +185,10 @@ export function NewAnalysisView({
             type="button"
             onClick={() => setMode('preventivo')}
             aria-pressed={mode === 'preventivo'}
-            className={`flex min-h-[50px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+            className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 active:scale-[0.98] whitespace-nowrap ${
               mode === 'preventivo'
                 ? 'border-amber-500 bg-amber-500 text-zinc-950'
-                : 'border-zinc-800 bg-[#18181b] text-zinc-200 hover:border-zinc-700'
+                : 'border-white/10 bg-zinc-900/70 text-zinc-200 backdrop-blur-xl hover:border-white/25'
             }`}
           >
             <ClipboardList className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -199,10 +199,10 @@ export function NewAnalysisView({
             type="button"
             onClick={() => setMode('diagnostica')}
             aria-pressed={mode === 'diagnostica'}
-            className={`flex min-h-[50px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+            className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold transition-all duration-150 active:scale-[0.98] whitespace-nowrap ${
               mode === 'diagnostica'
                 ? 'border-amber-500 bg-amber-500 text-zinc-950'
-                : 'border-zinc-800 bg-[#18181b] text-zinc-200 hover:border-zinc-700'
+                : 'border-white/10 bg-zinc-900/70 text-zinc-200 backdrop-blur-xl hover:border-white/25'
             }`}
           >
             <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -213,36 +213,35 @@ export function NewAnalysisView({
             type="button"
             data-testid="pro-scan-launch-btn"
             onClick={() => onOpenProScan(categoria, ricaricoPercentuale, tariffaOraria)}
-            className="flex min-h-[50px] items-center justify-between gap-2 rounded-xl border border-amber-500/70 bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-[#18181b] px-4 py-2.5 text-left transition-colors hover:border-amber-400"
+            className="flex min-h-[48px] items-center justify-between gap-2 rounded-xl border border-amber-500/45 bg-amber-500/10 px-4 py-2.5 text-left backdrop-blur-xl transition-all duration-150 hover:border-amber-400 hover:bg-amber-500/15 active:scale-[0.98]"
           >
-            <span className="flex items-center gap-2 text-sm font-bold text-amber-400 whitespace-nowrap">
-              <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="flex items-center gap-2 text-sm font-semibold text-amber-300 whitespace-nowrap">
+              <Radio className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
               PRO SCAN LIVE
             </span>
-            <span className="rounded-md bg-amber-500 px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-950 whitespace-nowrap">
+            <span className="font-mono text-xs font-medium text-amber-200/80 tabular-nums whitespace-nowrap">
               {isPro
                 ? 'PRO'
                 : proScanRemaining > 0
-                  ? `${proScanRemaining}/${PRO_SCAN_FREE_TRIALS} Prove`
+                  ? `${proScanRemaining}/${PRO_SCAN_FREE_TRIALS}`
                   : 'PRO'}
             </span>
           </button>
         </div>
 
-        {/* Info bar without fake/preset sample cases */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <p className="flex items-center gap-1.5 text-xs text-zinc-400">
-            <Wrench className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-            Analisi diretta tramite API Gemini ({/* live */}modello attivo) — nessun dato simulato.
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <p className="flex items-center gap-1.5 text-xs text-zinc-500">
+            <Wrench className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+            Listini di riferimento e cataloghi reali, nessuna voce simulata.
           </p>
 
           <button
             type="button"
             onClick={() => setShowIntroGuide((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400 transition-colors hover:text-amber-300"
           >
-            <PlayCircle className="h-4 w-4" aria-hidden="true" />
-            {showIntroGuide ? 'Chiudi Guida' : 'Come funziona in 30s?'}
+            <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            {showIntroGuide ? 'Chiudi guida' : 'Guida rapida (30s)'}
           </button>
         </div>
 
@@ -274,22 +273,22 @@ export function NewAnalysisView({
         </div>
       )}
 
-      {/* SEZIONE 1: SETUP LAVORO & FORNITORE (Mestiere, Cliente, Fornitore, Tariffa, Margine, Sconto max) */}
+      {/* SEZIONE 1: SETUP LAVORO & FORNITORE */}
       <section
         id="sezione-1-setup"
         data-testid="block-1-who-where"
-        className="scroll-mt-20 rounded-xl border border-zinc-800 bg-[#18181b] p-5 space-y-5"
+        className="scroll-mt-20 space-y-5 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl"
       >
-        <div className="flex items-center gap-3 border-b border-zinc-800 pb-3">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 font-mono text-xs font-bold text-zinc-950">
+        <div className="flex items-center gap-3 border-b border-white/10 pb-3.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 font-mono text-xs font-bold text-zinc-950 tabular-nums">
             1
           </span>
           <div>
-            <h2 className="font-display text-base font-bold text-zinc-100">
-              Setup Lavoro &amp; Fornitore
+            <h2 className="font-display text-base font-semibold text-zinc-50">
+              Setup lavoro e fornitore
             </h2>
             <p className="text-xs text-zinc-400">
-              Mestiere, cliente, catalogo fornitore reale, tariffa oraria e soglia sconto tutto insieme.
+              Scegli mestiere, catalogo reale, tariffa oraria e margine sui materiali.
             </p>
           </div>
         </div>
@@ -520,23 +519,23 @@ export function NewAnalysisView({
         </div>
       </section>
 
-      {/* SEZIONE 2: ACQUISIZIONE & PRO SCAN (Foto + Microfono Continuo/PTT + Misure + Submit) */}
+      {/* SEZIONE 2: RILIEVO & PRO SCAN */}
       <section
         id="sezione-2-acquisizione"
         data-testid="block-2-capture"
-        className="scroll-mt-20 rounded-xl border border-zinc-800 bg-[#18181b] p-5 space-y-5"
+        className="scroll-mt-20 space-y-5 rounded-2xl border border-white/10 bg-zinc-900/75 p-5 backdrop-blur-xl"
       >
-        <div className="flex flex-col gap-3 border-b border-zinc-800 pb-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-white/10 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 font-mono text-xs font-bold text-zinc-950">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 font-mono text-xs font-bold text-zinc-950 tabular-nums">
               2
             </span>
             <div>
-              <h2 className="font-display text-base font-bold text-zinc-100">
-                Acquisizione &amp; PRO SCAN
+              <h2 className="font-display text-base font-semibold text-zinc-50">
+                Rilievo fotografico e vocale
               </h2>
               <p className="text-xs text-zinc-400">
-                Scatta foto, detta a voce o apri la chiamata AR con domande tecniche guidate.
+                Scatta 1–3 foto nitide del dettaglio oppure apri la chiamata guidata PRO SCAN LIVE.
               </p>
             </div>
           </div>
@@ -544,10 +543,10 @@ export function NewAnalysisView({
           <button
             type="button"
             onClick={() => onOpenProScan(categoria, ricaricoPercentuale, tariffaOraria)}
-            className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 whitespace-nowrap self-start sm:self-auto"
+            className="inline-flex min-h-[40px] items-center gap-2 self-start whitespace-nowrap rounded-xl border border-amber-500/45 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-300 transition-all duration-150 hover:border-amber-400 hover:bg-amber-500/15 active:scale-[0.98] sm:self-auto"
           >
-            <Radio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Apri PRO SCAN LIVE
+            <Radio className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+            Briefing PRO SCAN LIVE
           </button>
         </div>
 
@@ -556,13 +555,13 @@ export function NewAnalysisView({
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">
-                Foto del Lavoro o Guasto ({photos.length}/3)
+                Foto del lavoro ({photos.length}/3)
               </h3>
-              <p className="text-[11px] text-zinc-500">
-                Foto nitide e ben illuminate garantiscono identificazione reale senza stime inventate.
+              <p className="text-xs text-zinc-400">
+                Scatta 1–3 foto nitide del dettaglio. Tieni il telefono a 1 metro dalla parete o dall&apos;impianto.
               </p>
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:flex-wrap">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -592,25 +591,22 @@ export function NewAnalysisView({
                 data-testid="new-analysis-native-camera-btn"
                 disabled={photos.length >= 3}
                 onClick={() => cameraInputRef.current?.click()}
-                className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2.5 text-center text-xs font-extrabold leading-tight text-zinc-950 hover:bg-amber-400 disabled:opacity-40 sm:whitespace-nowrap"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40 sm:w-auto sm:whitespace-nowrap"
               >
                 <Camera className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>📸 SCATTA FOTO CON FOTOCAMERA IPHONE</span>
+                <span>Scatta foto con fotocamera</span>
               </button>
               <button
                 type="button"
                 disabled={photos.length >= 3}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-[#09090b] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-amber-500/60 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-zinc-950/70 px-3.5 py-2 text-xs font-medium text-zinc-200 transition-all duration-150 hover:border-white/25 active:scale-[0.98] disabled:opacity-40 sm:w-auto"
               >
-                <ImagePlus className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                <ImagePlus className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                 Galleria
               </button>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-amber-300/90">
-            Su iPhone apre direttamente la fotocamera Apple a piena risoluzione senza alcun permesso browser.
-          </p>
 
           <div className="mt-3 grid grid-cols-3 gap-2.5 sm:gap-3">
             {[0, 1, 2].map((slotIndex) => {
@@ -665,16 +661,16 @@ export function NewAnalysisView({
 
           <div
             data-testid="new-analysis-ios-dictation-hint"
-            className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-3"
+            className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3"
           >
             <button
               type="button"
               onClick={() => descriptionTextareaRef.current?.focus()}
-              className="flex w-full items-center gap-2 text-left text-xs font-semibold text-emerald-200"
+              className="flex w-full items-center gap-2 text-left text-xs font-medium text-emerald-200"
             >
               <Mic className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
               <span>
-                Tocca il campo qui sotto e usa il microfono 🎙️ della tastiera iOS per parlare
+                Tocca il campo qui sotto e usa il microfono della tastiera per dettare misure e dettagli
               </span>
             </button>
             <div className="flex flex-wrap gap-1.5">
@@ -688,7 +684,7 @@ export function NewAnalysisView({
                       return trimmed ? `${trimmed}, ${chip}` : chip;
                     })
                   }
-                  className="rounded-lg border border-emerald-400/35 bg-[#09090b] px-2.5 py-1.5 text-[11px] font-semibold text-zinc-100 hover:border-amber-400 hover:text-amber-300 transition-colors"
+                  className="rounded-lg border border-white/10 bg-zinc-950/75 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition-all duration-150 hover:border-amber-500/50 hover:text-amber-300 active:scale-95"
                 >
                   + {chip}
                 </button>
@@ -727,19 +723,21 @@ export function NewAnalysisView({
         <button
           type="submit"
           disabled={isAnalyzing}
-          className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-xl bg-amber-500 px-6 py-3.5 text-center text-sm font-extrabold leading-tight text-zinc-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60 sm:whitespace-nowrap"
+          className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-6 py-3.5 text-center text-sm font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 sm:whitespace-nowrap"
         >
           {isAnalyzing ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Analisi Tecnica Capo Cantiere AI in corso...
+              Analisi tecnica in corso...
             </>
           ) : (
             <>
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              {mode === 'diagnostica'
-                ? 'Avvia Diagnostica & Vai a Sezione 3'
-                : 'Genera Preventivo & Vai a Sezione 3'}
+              <span>
+                {mode === 'diagnostica'
+                  ? 'Avvia diagnostica e genera referto'
+                  : 'Genera preventivo e vai a firma'}
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
             </>
           )}
         </button>

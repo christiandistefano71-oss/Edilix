@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CAMERA_TO_MIC_DELAY_MS,
   GEMINI_MODEL,
   LIVE_FRAME_JPEG_QUALITY,
   LIVE_FRAME_MAX_WIDTH,
+  PRO_SCAN_GREETING_IT,
+  SPEECH_RESUME_DELAY_MS,
   computeCompressedDimensions,
   formatGeminiApiError,
   mergeUniqueMaterialItems,
@@ -12,16 +15,19 @@ import {
   stripDataUrlPrefix,
 } from './geminiPayload';
 
-test('GEMINI_MODEL and live compression constants match spec', () => {
+test('GEMINI_MODEL, 720px compression and iOS turn-taking constants match spec', () => {
   assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
-  assert.equal(LIVE_FRAME_MAX_WIDTH, 800);
+  assert.equal(LIVE_FRAME_MAX_WIDTH, 720);
   assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.7);
+  assert.equal(CAMERA_TO_MIC_DELAY_MS, 300);
+  assert.equal(SPEECH_RESUME_DELAY_MS, 200);
+  assert.match(PRO_SCAN_GREETING_IT, /Connesso/);
 });
 
-test('computeCompressedDimensions scales down preserving aspect ratio to max 800px', () => {
-  assert.deepEqual(computeCompressedDimensions(1600, 1200, 800), { width: 800, height: 600 });
-  assert.deepEqual(computeCompressedDimensions(900, 1800, 800), { width: 400, height: 800 });
-  assert.deepEqual(computeCompressedDimensions(640, 480, 800), { width: 640, height: 480 });
+test('computeCompressedDimensions scales down preserving aspect ratio to max 720px', () => {
+  assert.deepEqual(computeCompressedDimensions(1440, 1080, 720), { width: 720, height: 540 });
+  assert.deepEqual(computeCompressedDimensions(900, 1800, 720), { width: 360, height: 720 });
+  assert.deepEqual(computeCompressedDimensions(640, 480, 720), { width: 640, height: 480 });
 });
 
 test('pickBestItalianVoice prefers natural/Google Italian voices', () => {

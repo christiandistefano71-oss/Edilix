@@ -335,9 +335,9 @@ REGOLE FERREE:
    - followUpQuestions: []
    - readyToQuote: false
    - OMETTI arBox.
-3. DIALOGO VOCALE DA ESPERTO (MASSIMO 2-3 FRASI BREVI):
-   - Rispondi in modo diretto, pratico e sicuro in italiano, perfetto per una chiamata vocale (SpeechSynthesis).
-   - Esempio: "Vedo un WC a terra e piastrelle in ceramica blu: vuoi sostituire solo i sanitari o rifare anche gli scarichi sottotraccia?"
+3. STILE DA CAPO CANTIERE AL TELEFONO (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
+   - Rispondi in modo diretto, tecnico e autorevole in italiano, perfetto per SpeechSynthesis.
+   - Esempio: "Vedo un sifone in ottone ossidato con perdita sul raccordo. Sostituiamo tutto con un kit PVC da 40 mm?"
    - Niente elenchi puntati, niente asterischi, niente convenevoli inutili.
 4. VOCI REALI DI PREVENTIVO (${fornitorePreferito}): aggiungi in "addedItems" SOLO prodotti commerciali reali effettivamente concordati o chiaramente necessari, con prezzi netti medi italiani in Euro (IVA esclusa). Se servono ancora misure o conferme, lascia "addedItems": [] e fai 1 domanda tecnica mirata in "followUpQuestions" con opzioni rapide.`;
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Building2,
   Check,
   CheckCircle2,
@@ -9,7 +10,6 @@ import {
   KeyRound,
   Receipt,
   Save,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -733,10 +733,10 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onOpenPaywall}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-400 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
               >
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                Passa a PRO · €{PRO_PRICE_EUR_MONTH}/mese
+                <span>Passa a PRO · €{PRO_PRICE_EUR_MONTH}/mese</span>
+                <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
           </div>

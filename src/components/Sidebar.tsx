@@ -1,4 +1,4 @@
-import { Clock, FilePlus2, FolderArchive, HardHat, Radio, Settings, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Clock, FilePlus2, FolderArchive, HardHat, Radio, Settings, X } from 'lucide-react';
 import {
   FREE_QUOTE_LIMIT,
   PRO_PRICE_EUR_MONTH,
@@ -51,15 +51,15 @@ export function Sidebar({
   const proScanRemaining = getProScanTrialsRemaining(proScanTrialsUsed, isPro);
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between bg-[#18181b] p-4 border-r border-zinc-800">
+    <div className="flex h-full flex-col justify-between border-r border-white/10 bg-[#0d0d10]/95 p-4 backdrop-blur-xl">
       <div>
-        <div className="flex items-center justify-between gap-3 pb-4 border-b border-zinc-800">
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
           <ForgeLogo size="sm" />
           <button
             type="button"
             onClick={onCloseMobile}
             aria-label="Chiudi menu laterale"
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 lg:hidden"
+            className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100 lg:hidden"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -77,13 +77,16 @@ export function Sidebar({
                   onSelectTab(item.id);
                   onCloseMobile();
                 }}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150 whitespace-nowrap active:scale-[0.98] ${
                   isActive
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
+                    ? 'bg-white/10 text-zinc-50 ring-1 ring-white/10'
+                    : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${isActive ? 'text-amber-400' : 'text-zinc-500'}`}
+                  aria-hidden="true"
+                />
                 <span>{item.label}</span>
               </button>
             );
@@ -95,28 +98,28 @@ export function Sidebar({
               onCloseMobile();
               onOpenProScan();
             }}
-            className="mt-2 flex w-full items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-[#09090b] px-3 py-2.5 text-left text-xs font-semibold text-amber-400 transition-colors hover:border-amber-500 hover:bg-amber-500/10"
+            className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-left text-xs font-semibold text-amber-300 transition-all duration-150 hover:border-amber-500/60 hover:bg-amber-500/15 active:scale-[0.98]"
           >
             <span className="inline-flex items-center gap-2 whitespace-nowrap">
-              <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <Radio className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
               PRO SCAN LIVE
             </span>
-            <span className="font-mono text-[11px] text-zinc-300 tabular-nums">
+            <span className="font-mono text-[11px] text-amber-200/80 tabular-nums">
               {isPro ? 'PRO' : `${proScanRemaining}/${PRO_SCAN_FREE_TRIALS}`}
             </span>
           </button>
         </nav>
 
-        <div className="mt-5 border-t border-zinc-800 pt-4">
-          <p className="text-xs font-medium text-zinc-400">Efficienza sul Campo</p>
-          <div className="mt-2.5 rounded-lg border border-zinc-800 bg-[#09090b] p-3.5">
+        <div className="mt-6 border-t border-white/10 pt-4">
+          <p className="text-xs font-medium text-zinc-500">Efficienza sul campo</p>
+          <div className="mt-2.5 rounded-xl border border-white/10 bg-zinc-950/60 p-3.5">
             <div className="flex items-center gap-2 text-xs text-zinc-400">
-              <Clock className="h-4 w-4 text-amber-500" aria-hidden="true" />
-              <span>Ore Risparmiate</span>
+              <Clock className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>Ore risparmiate</span>
             </div>
             <p
               data-testid="hours-saved-counter"
-              className="mt-1 font-mono text-2xl font-bold text-zinc-100 tabular-nums"
+              className="mt-1.5 font-mono text-2xl font-semibold text-zinc-50 tabular-nums"
             >
               {hoursSaved.toFixed(1)} h
             </p>
@@ -127,42 +130,42 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="border-t border-zinc-800 pt-4">
+      <div className="border-t border-white/10 pt-4">
         {isPro ? (
-          <div className="rounded-lg border border-amber-500/40 bg-[#09090b] p-3.5">
-            <p className="text-xs font-semibold text-amber-500">Piano EDILIX PRO</p>
-            <p className="mt-1 text-xs text-zinc-400">
-              PRO SCAN LIVE e PDF A4 illimitati attivi ({pdfsExportedCount} esportati).
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+            <p className="text-xs font-semibold text-emerald-300">EDILIX PRO attivo</p>
+            <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+              PRO SCAN LIVE e PDF A4 illimitati · {pdfsExportedCount} esportati
             </p>
           </div>
         ) : (
-          <div className="rounded-lg border border-zinc-800 bg-[#09090b] p-3.5">
+          <div className="rounded-xl border border-white/10 bg-zinc-950/60 p-3.5">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-medium text-zinc-300">Piano Free</span>
               <span data-testid="free-quota-counter" className="font-mono text-zinc-400 tabular-nums">
-                {Math.min(freeQuotesGenerated, FREE_QUOTE_LIMIT)}/{FREE_QUOTE_LIMIT} usati
+                {Math.min(freeQuotesGenerated, FREE_QUOTE_LIMIT)}/{FREE_QUOTE_LIMIT}
               </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
               <div
-                className="h-full bg-amber-500 transition-all"
+                className="h-full rounded-full bg-amber-500 transition-all duration-300"
                 style={{
                   width: `${Math.min(100, (freeQuotesGenerated / FREE_QUOTE_LIMIT) * 100)}%`,
                 }}
               />
             </div>
-            <p className="mt-2 text-xs text-zinc-500">
+            <p className="mt-2 text-xs text-zinc-500 tabular-nums">
               {remainingFree > 0
-                ? `${remainingFree} ${remainingFree === 1 ? 'analisi gratuita rimasta' : 'analisi gratuite rimaste'} · ${pdfsExportedCount} PDF A4.`
-                : 'Soglia gratuita raggiunta. Sblocca PRO SCAN LIVE e PDF A4 illimitati.'}
+                ? `${remainingFree} ${remainingFree === 1 ? 'analisi rimasta' : 'analisi rimaste'} · ${pdfsExportedCount} PDF A4`
+                : 'Limite gratuito raggiunto.'}
             </p>
             <button
               type="button"
               onClick={onOpenPaywall}
-              className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-400 whitespace-nowrap"
+              className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] whitespace-nowrap"
             >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              PRO · €{PRO_PRICE_EUR_MONTH}/mese
+              <span>Passa a PRO · €{PRO_PRICE_EUR_MONTH}/m</span>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         )}

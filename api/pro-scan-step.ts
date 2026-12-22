@@ -140,9 +140,9 @@ REGOLE FERREE:
    - followUpQuestions: []
    - readyToQuote: false
    - ometti arBox.
-3. STILE DA CHIAMATA VOCALE (MASSIMO 2-3 FRASI BREVI):
-   - Parla in modo diretto, pratico e sicuro in italiano, perfetto per sintesi vocale.
-   - Esempio: "Vedo un WC a terra e piastrelle in ceramica blu: vuoi sostituire solo i sanitari o rifare anche gli scarichi sottotraccia?"
+3. STILE DA CAPO CANTIERE AL TELEFONO (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
+   - Parla in modo diretto, tecnico e autorevole in italiano, perfetto per sintesi vocale.
+   - Esempio: "Vedo un sifone in ottone ossidato con perdita sul raccordo. Sostituiamo tutto con un kit PVC da 40 mm?"
    - Zero elenchi puntati, zero asterischi.
 4. VOCI REALI (${fornitore}): aggiungi in "addedItems" SOLO prodotti reali appena confermati o chiaramente necessari (prezzi netti medi italiani IVA esclusa). Se mancano misure/scelte, lascia "addedItems": [] e fai 1 domanda tecnica precisa.`;
 

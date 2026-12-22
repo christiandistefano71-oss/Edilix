@@ -71,7 +71,7 @@ export function OnboardingWizard({
       data-testid="onboarding-wizard"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm overflow-y-auto"
     >
-      <div className="my-auto w-full max-w-2xl rounded-2xl border border-zinc-800 bg-[#18181b] p-5 shadow-2xl md:p-8">
+      <div className="animate-pro-view-in my-auto w-full max-w-2xl rounded-2xl border border-white/10 bg-zinc-900/90 p-5 shadow-2xl backdrop-blur-xl md:p-8">
         <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-5">
           <div className="space-y-2">
             <ForgeLogo size="sm" />
