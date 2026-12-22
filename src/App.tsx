@@ -23,6 +23,7 @@ import {
   upsertQuote,
 } from './utils/storage';
 import type { PreparedPhoto } from './utils/imagePrep';
+import { formatGeminiApiError, stripDataUrlPrefix } from './utils/geminiPayload';
 import { Sidebar, type ActiveTab } from './components/Sidebar';
 import { NewAnalysisView } from './components/NewAnalysisView';
 import { QuoteResultView } from './components/QuoteResultView';
@@ -124,81 +125,82 @@ export default function App() {
         : '';
 
     const fullPromptDescription = [
-      result.transcriptSummary || 'Sopralluogo vocale live con acquisizione visiva cantiere.',
+      result.transcriptSummary || 'Sopralluogo live con acquisizione visiva reale da fotocamera.',
       arNote,
       liveReceiptNote,
     ]
       .filter(Boolean)
       .join('\n');
 
-    let finalCategoria: TradeCategory = result.categoria;
-    let finalTitolo = result.titolo;
-    let finalMateriali: MaterialItem[] =
-      result.materiali.length > 0
-        ? result.materiali
-        : [
-            {
-              id: `mat-${Date.now()}`,
-              nome: 'Materiali di consumo cantiere',
-              quantita: 1,
-              unita: 'kit',
-              prezzoUnitario: 35,
-            },
-          ];
-    let finalOre = result.oreManodopera;
-    let finalNotes = `${fullPromptDescription}\n\nPreventivo generato da EDILIX PRO SCAN LIVE (${framesToSend.length} fotogrammi acquisiti).`;
-
-    if (framesToSend.length > 0 || result.transcriptSummary.trim().length > 0) {
-      setIsAnalyzing(true);
-      const controller = new AbortController();
-      const timeoutMs = result.materiali.length > 0 ? 8000 : 12000;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const requestBody: AnalyzeRequestPayload = {
-          mode: 'preventivo',
-          categoria: result.categoria,
-          descrizione: fullPromptDescription,
-          ricaricoPercentuale: proScanConfig.markupPct,
-          tariffaOraria: proScanConfig.hourlyRate,
-          fornitorePreferito: usageState.preferredSupplier,
-          images: framesToSend.map((frame) => ({
-            mimeType: 'image/jpeg',
-            dataBase64: frame.base64,
-          })),
-        };
-        const res = await fetch('/api/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const aiResult = (await res.json()) as AnalyzeResponsePayload;
-          if (aiResult.titolo) finalTitolo = aiResult.titolo;
-          if (aiResult.categoria) finalCategoria = aiResult.categoria;
-          if (Array.isArray(aiResult.materiali) && aiResult.materiali.length > 0) {
-            finalMateriali = aiResult.materiali.map((m, idx) => ({
-              id: `mat-${Date.now()}-${idx}`,
-              nome: m.nome,
-              quantita: Number(m.quantita) || 1,
-              unita: m.unita || 'pz',
-              prezzoUnitario: Number(m.prezzoUnitario) || 0,
-            }));
-          }
-          if (Number(aiResult.oreManodopera) > 0) {
-            finalOre = Number(aiResult.oreManodopera);
-          }
-          if (aiResult.noteTecniche) {
-            finalNotes = `${aiResult.noteTecniche}\n\nAcquisizione PRO SCAN LIVE (${framesToSend.length} fotogrammi).`;
-          }
-        }
-      } catch {
-        // Fallback silenzioso allo scontrino live gia raccolto durante la chiamata
-      } finally {
-        clearTimeout(timer);
-        setIsAnalyzing(false);
-      }
+    if (framesToSend.length === 0 && result.transcriptSummary.trim().length === 0 && result.materiali.length === 0) {
+      const msg = 'Nessun fotogramma reale o comando vocale acquisito. Inquadra l’elemento o scatta una foto prima di generare il preventivo.';
+      setAnalysisError(msg);
+      throw new Error(msg);
     }
+
+    setIsAnalyzing(true);
+    let aiResult: AnalyzeResponsePayload;
+    try {
+      const requestBody: AnalyzeRequestPayload = {
+        mode: 'preventivo',
+        categoria: result.categoria,
+        descrizione: fullPromptDescription,
+        ricaricoPercentuale: proScanConfig.markupPct,
+        tariffaOraria: proScanConfig.hourlyRate,
+        fornitorePreferito: usageState.preferredSupplier,
+        images: framesToSend.map((frame) => {
+          const cleaned = stripDataUrlPrefix(frame.base64 || frame.dataUrl, 'image/jpeg');
+          return {
+            mimeType: cleaned.mimeType,
+            dataBase64: cleaned.base64,
+          };
+        }),
+      };
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      const rawBody = contentType.includes('application/json') ? await res.json() : await res.text();
+      if (!res.ok) {
+        const rawMsg =
+          typeof rawBody === 'object' && rawBody && 'error' in rawBody
+            ? String((rawBody as { error?: unknown }).error)
+            : String(rawBody || res.statusText);
+        throw new Error(formatGeminiApiError(res.status, rawMsg));
+      }
+      aiResult = rawBody as AnalyzeResponsePayload;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Errore di connessione alle API Gemini.';
+      setAnalysisError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsAnalyzing(false);
+    }
+
+    const finalCategoria: TradeCategory = aiResult.categoria || result.categoria;
+    const finalTitolo = aiResult.titolo || result.titolo;
+    const finalMateriali: MaterialItem[] = Array.isArray(aiResult.materiali)
+      ? aiResult.materiali.map((m, idx) => ({
+          id: `mat-${Date.now()}-${idx}`,
+          nome: m.nome,
+          quantita: Number(m.quantita) || 1,
+          unita: m.unita || 'pz',
+          prezzoUnitario: Number(m.prezzoUnitario) || 0,
+        }))
+      : [];
+    const finalOre =
+      Number(aiResult.oreManodopera) > 0
+        ? Number(aiResult.oreManodopera)
+        : result.oreManodopera;
+    const finalNotes = aiResult.noteTecniche
+      ? `${aiResult.noteTecniche}\n\nAcquisizione PRO SCAN LIVE (${framesToSend.length} fotogrammi reali analizzati con Gemini).`
+      : fullPromptDescription;
 
     setIsProScanOpen(false);
 
@@ -268,10 +270,13 @@ export default function App() {
         fornitorePreferito: usageState.preferredSupplier,
         clienteNome: payload.clienteNome,
         clienteIndirizzo: payload.clienteIndirizzo,
-        images: payload.photos.map((p) => ({
-          mimeType: p.mimeType,
-          dataBase64: p.dataBase64,
-        })),
+        images: payload.photos.map((p) => {
+          const cleaned = stripDataUrlPrefix(p.dataBase64 || p.previewUrl, p.mimeType);
+          return {
+            mimeType: cleaned.mimeType,
+            dataBase64: cleaned.base64,
+          };
+        }),
       };
 
       const res = await fetch('/api/analyze', {
@@ -280,12 +285,17 @@ export default function App() {
         body: JSON.stringify(requestBody),
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get('content-type') || '';
+      const rawBody = contentType.includes('application/json') ? await res.json() : await res.text();
       if (!res.ok) {
-        throw new Error(data?.error || 'Errore nella risposta del server di analisi.');
+        const rawMsg =
+          typeof rawBody === 'object' && rawBody && 'error' in rawBody
+            ? String((rawBody as { error?: unknown }).error)
+            : String(rawBody || res.statusText);
+        throw new Error(formatGeminiApiError(res.status, rawMsg));
       }
 
-      const aiResult = data as AnalyzeResponsePayload;
+      const aiResult = rawBody as AnalyzeResponsePayload;
       const nowIso = new Date().toISOString();
       const newId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 

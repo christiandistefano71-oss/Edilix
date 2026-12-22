@@ -17,8 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { PreferredSupplier, TradeCategory } from '../types';
-import { SAMPLE_CASES, type SampleInspectionCase } from '../utils/samples';
-import { preparePhotoFromFile, preparePhotoFromUrl, type PreparedPhoto } from '../utils/imagePrep';
+import { preparePhotoFromFile, type PreparedPhoto } from '../utils/imagePrep';
 import {
   PRO_SCAN_FREE_TRIALS,
   calculateDiscountPreview,
@@ -93,7 +92,6 @@ export function NewAnalysisView({
   const [simBaseEuro, setSimBaseEuro] = useState<number>(1000);
   const [photos, setPhotos] = useState<PreparedPhoto[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
   const [showIntroGuide, setShowIntroGuide] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,26 +136,6 @@ export function NewAnalysisView({
 
   const handleRemovePhoto = (photoId: string) => {
     setPhotos((prev) => prev.filter((p) => p.id !== photoId));
-  };
-
-  const handleLoadSample = async (sample: SampleInspectionCase) => {
-    setLocalError(null);
-    setLoadingSampleId(sample.id);
-    try {
-      const prepared = await preparePhotoFromUrl(sample.imageUrl, `${sample.id}.jpg`);
-      setMode(sample.mode);
-      setCategoria(sample.categoria);
-      setClienteNome(sample.clienteNome);
-      setClienteIndirizzo(sample.clienteIndirizzo);
-      setDescrizione(sample.descrizione);
-      setRicaricoPercentuale(sample.ricaricoPercentuale);
-      setPhotos([prepared]);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Errore nel caricamento esempio.';
-      setLocalError(msg);
-    } finally {
-      setLoadingSampleId(null);
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -251,28 +229,12 @@ export function NewAnalysisView({
           </button>
         </div>
 
-        {/* Compact Sample Cases & Intro Guide */}
+        {/* Info bar without fake/preset sample cases */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="flex items-center gap-1 text-xs text-zinc-500 mr-1">
-              <Wrench className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-              Esempi rapidi:
-            </span>
-            {SAMPLE_CASES.map((sample) => (
-              <button
-                key={sample.id}
-                type="button"
-                disabled={loadingSampleId !== null || isAnalyzing}
-                onClick={() => handleLoadSample(sample)}
-                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-zinc-800 bg-[#18181b] px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-amber-500/60 hover:text-amber-400 disabled:opacity-50"
-              >
-                {loadingSampleId === sample.id && (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                )}
-                {sample.label}
-              </button>
-            ))}
-          </div>
+          <p className="flex items-center gap-1.5 text-xs text-zinc-400">
+            <Wrench className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+            Analisi diretta tramite API Gemini ({/* live */}modello attivo) — nessun dato simulato.
+          </p>
 
           <button
             type="button"
