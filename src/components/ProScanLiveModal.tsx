@@ -35,16 +35,14 @@ import {
   isRunningInIframe,
 } from '../utils/visionQuality';
 import {
-  decideSpeechRestart,
+  QUICK_REPLY_PILLS,
+  combinePttTranscript,
   isFatalSpeechError,
-  isLikelyAiEcho,
 } from '../utils/speechLogic';
 import {
-  CAMERA_TO_MIC_DELAY_MS,
   LIVE_FRAME_JPEG_QUALITY,
   LIVE_FRAME_MAX_WIDTH,
   PRO_SCAN_GREETING_IT,
-  SPEECH_RESUME_DELAY_MS,
   computeCompressedDimensions,
   mergeUniqueMaterialItems,
   pickBestItalianVoice,
@@ -157,8 +155,8 @@ const BRIEFING_STEPS = [
   {
     num: '2',
     icon: Mic,
-    title: 'Parla naturalmente al Capo Cantiere',
-    detail: "L'AI vede il video in diretta e ti fa domande tecniche rapide.",
+    title: 'Tieni premuto per parlare al Capo Cantiere',
+    detail: 'Come un vocale WhatsApp: zero rumori di fondo e invio istantaneo al rilascio.',
   },
   {
     num: '3',
@@ -185,9 +183,8 @@ export function ProScanLiveModal({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [staticPhoto, setStaticPhoto] = useState<{ dataUrl: string; base64: string } | null>(null);
 
-  // Hands-free turn-taking state
-  const [isMicEnabled, setIsMicEnabled] = useState(true);
-  const [isListening, setIsListening] = useState(false);
+  // Walkie-talkie (WhatsApp-style Push-to-Talk) state — zero auto-restarting mic loop
+  const [isRecordingPtt, setIsRecordingPtt] = useState(false);
   const [isAudioReplyOn, setIsAudioReplyOn] = useState(true);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -223,16 +220,18 @@ export function ProScanLiveModal({
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
-  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const micUnlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pttStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pttActiveRef = useRef(false);
+  const pttSentRef = useRef(false);
+  const pttFinalRef = useRef('');
+  const pttInterimRef = useRef('');
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const isOpenRef = useRef(false);
   const phaseRef = useRef<'briefing' | 'call'>('briefing');
-  const isMicEnabledRef = useRef(true);
   const isAiSpeakingRef = useRef(false);
   const isProcessingRef = useRef(false);
   const isAudioReplyOnRef = useRef(true);
   const lastAiReplyRef = useRef(PRO_SCAN_GREETING_IT);
-  const startListeningRef = useRef<(() => void) | null>(null);
   const sendTurnRef = useRef<
     ((
       spokenText: string,
@@ -251,9 +250,6 @@ export function ProScanLiveModal({
     phaseRef.current = phase;
   }, [phase]);
   useEffect(() => {
-    isMicEnabledRef.current = isMicEnabled;
-  }, [isMicEnabled]);
-  useEffect(() => {
     isAiSpeakingRef.current = isAiSpeaking;
   }, [isAiSpeaking]);
   useEffect(() => {
@@ -266,14 +262,28 @@ export function ProScanLiveModal({
     lastAiReplyRef.current = lastAiReply;
   }, [lastAiReply]);
 
+  // Keep Apple iOS voices list warm (Enhanced / Premium / Alice / Luca load asynchronously on Safari)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => {
+      try {
+        const list = window.speechSynthesis.getVoices();
+        if (list.length > 0) voicesRef.current = list;
+      } catch {
+        // Ignore unavailable speechSynthesis
+      }
+    };
+    syncVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices);
+    };
+  }, []);
+
   const clearTimers = useCallback(() => {
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
-    }
-    if (micUnlockTimerRef.current) {
-      clearTimeout(micUnlockTimerRef.current);
-      micUnlockTimerRef.current = null;
+    if (pttStopTimerRef.current) {
+      clearTimeout(pttStopTimerRef.current);
+      pttStopTimerRef.current = null;
     }
   }, []);
 
@@ -287,11 +297,13 @@ export function ProScanLiveModal({
     }
   }, []);
 
-  const stopSpeechRecognition = useCallback(() => {
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
+  const abortPttRecognition = useCallback(() => {
+    if (pttStopTimerRef.current) {
+      clearTimeout(pttStopTimerRef.current);
+      pttStopTimerRef.current = null;
     }
+    pttActiveRef.current = false;
+    pttSentRef.current = true;
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
@@ -299,99 +311,53 @@ export function ProScanLiveModal({
       rec.onerror = null;
       rec.onend = null;
       try {
-        rec.stop();
+        rec.abort();
       } catch {
         // Ignore already-stopped recognition
       }
     }
-    setIsListening(false);
+    setIsRecordingPtt(false);
+    setLiveTranscript('');
   }, []);
 
-  const scheduleMicRestart = useCallback((delayOverride?: number) => {
-    if (
-      !isOpenRef.current ||
-      phaseRef.current !== 'call' ||
-      !isMicEnabledRef.current ||
-      isAiSpeakingRef.current ||
-      isProcessingRef.current
-    ) {
+  // Natural Italian TTS: always cancels prior queued audio first so replies never overlap.
+  const speakItalian = useCallback((text: string, forceAudio = false) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if ((!isAudioReplyOnRef.current && !forceAudio) || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return;
     }
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-    }
-    const isNativeSpeaking =
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window &&
-      window.speechSynthesis.speaking;
 
-    const decision = decideSpeechRestart({
-      isVoiceActive: isMicEnabledRef.current,
-      isAiSpeaking: isAiSpeakingRef.current || isNativeSpeaking,
-      isPushToTalkHeld: false,
-    });
-    if (decision.action === 'restart') {
-      restartTimerRef.current = setTimeout(() => {
-        if (
-          isOpenRef.current &&
-          phaseRef.current === 'call' &&
-          isMicEnabledRef.current &&
-          !isAiSpeakingRef.current &&
-          !isProcessingRef.current
-        ) {
-          startListeningRef.current?.();
-        }
-      }, delayOverride ?? SPEECH_RESUME_DELAY_MS);
-    }
-  }, []);
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.lang = 'it-IT';
+      utterance.rate = 1.02;
+      utterance.pitch = 1.0;
 
-  // Speak naturally in Italian, pausing mic while speaking and resuming 200ms after onend
-  const speakItalianAndResume = useCallback(
-    (text: string) => {
-      const clean = text.trim();
-      if (!clean) {
-        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
-        return;
-      }
-      if (!isAudioReplyOnRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
-        return;
-      }
+      const availableVoices =
+        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices();
+      const bestVoice = pickBestItalianVoice(availableVoices);
+      if (bestVoice) utterance.voice = bestVoice;
 
-      stopSpeechRecognition();
+      utterance.onstart = () => {
+        isAiSpeakingRef.current = true;
+        setIsAiSpeaking(true);
+      };
 
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(clean);
-        utterance.lang = 'it-IT';
-        utterance.rate = 1.02;
-        utterance.pitch = 1.0;
-
-        const bestVoice = pickBestItalianVoice(window.speechSynthesis.getVoices());
-        if (bestVoice) utterance.voice = bestVoice;
-
-        utterance.onstart = () => {
-          isAiSpeakingRef.current = true;
-          setIsAiSpeaking(true);
-        };
-
-        const resumeAfterSpeech = () => {
-          isAiSpeakingRef.current = false;
-          setIsAiSpeaking(false);
-          scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
-        };
-
-        utterance.onend = resumeAfterSpeech;
-        utterance.onerror = resumeAfterSpeech;
-        window.speechSynthesis.speak(utterance);
-      } catch {
+      const finishSpeech = () => {
         isAiSpeakingRef.current = false;
         setIsAiSpeaking(false);
-        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
-      }
-    },
-    [scheduleMicRestart, stopSpeechRecognition],
-  );
+      };
+
+      utterance.onend = finishSpeech;
+      utterance.onerror = finishSpeech;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      isAiSpeakingRef.current = false;
+      setIsAiSpeaking(false);
+    }
+  }, []);
 
   const startLiveCamera = useCallback(async () => {
     stopCameraStream();
@@ -548,7 +514,7 @@ export function ProScanLiveModal({
       const scanMode = opts?.mode ?? 'voice_step';
       const clean = spokenText.trim();
 
-      stopSpeechRecognition();
+      abortPttRecognition();
       setIsProcessing(true);
       isProcessingRef.current = true;
       setErrorNotice(null);
@@ -570,7 +536,7 @@ export function ProScanLiveModal({
           if (clean) setTranscriptHistory((prev) => [...prev, `Tu: ${clean}`]);
           isProcessingRef.current = false;
           setIsProcessing(false);
-          speakItalianAndResume(LOW_VISIBILITY_MESSAGE);
+          speakItalian(LOW_VISIBILITY_MESSAGE);
           return;
         }
 
@@ -605,7 +571,7 @@ export function ProScanLiveModal({
           setLastAiReply(LOW_VISIBILITY_MESSAGE);
           isProcessingRef.current = false;
           setIsProcessing(false);
-          speakItalianAndResume(LOW_VISIBILITY_MESSAGE);
+          speakItalian(LOW_VISIBILITY_MESSAGE);
           return;
         }
 
@@ -651,7 +617,7 @@ export function ProScanLiveModal({
         isProcessingRef.current = false;
         setIsProcessing(false);
         setPendingTapMarker(null);
-        speakItalianAndResume(replyText);
+        speakItalian(replyText);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Errore di comunicazione con Gemini.';
         setErrorNotice(msg);
@@ -659,19 +625,17 @@ export function ProScanLiveModal({
         isProcessingRef.current = false;
         setIsProcessing(false);
         setPendingTapMarker(null);
-        scheduleMicRestart(1200);
       }
     },
     [
+      abortPttRecognition,
       captureCompressedFrame,
       categoria,
       hourlyRate,
       markupPct,
       preferredSupplier,
       receiptItems,
-      scheduleMicRestart,
-      speakItalianAndResume,
-      stopSpeechRecognition,
+      speakItalian,
       transcriptHistory,
     ],
   );
@@ -680,42 +644,70 @@ export function ProScanLiveModal({
     sendTurnRef.current = sendTurnToDirector;
   }, [sendTurnToDirector]);
 
-  const startListening = useCallback(() => {
-    const isNativeSpeaking =
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window &&
-      window.speechSynthesis.speaking;
+  // Sends the captured PTT voice transcript + current frame exactly once upon release
+  const flushPttMessage = useCallback(() => {
+    if (pttSentRef.current) return;
+    pttSentRef.current = true;
+    if (pttStopTimerRef.current) {
+      clearTimeout(pttStopTimerRef.current);
+      pttStopTimerRef.current = null;
+    }
 
+    const spoken = combinePttTranscript(pttFinalRef.current, pttInterimRef.current);
+    pttFinalRef.current = '';
+    pttInterimRef.current = '';
+    recognitionRef.current = null;
+    setIsRecordingPtt(false);
+    setLiveTranscript('');
+
+    if (!spoken) {
+      setMicError('Nessuna voce rilevata. Tieni premuto e parla vicino al microfono.');
+      return;
+    }
+
+    setMicError(null);
+    void sendTurnRef.current?.(spoken, { mode: 'voice_step' });
+  }, []);
+
+  // WhatsApp-style hold-to-talk start (NO auto-restart loops)
+  const startPttHold = useCallback(() => {
     if (
       !isOpenRef.current ||
       phaseRef.current !== 'call' ||
-      !isMicEnabledRef.current ||
-      isAiSpeakingRef.current ||
-      isNativeSpeaking ||
-      isProcessingRef.current
+      isProcessingRef.current ||
+      pttActiveRef.current
     ) {
       return;
     }
 
+    // Immediately stop any AI audio when the artisan presses to talk
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    isAiSpeakingRef.current = false;
+    setIsAiSpeaking(false);
+
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setSpeechSupported(false);
-      setIsListening(false);
       setShowTextBar(true);
-      setMicError('Dettatura non supportata in questo browser. Usa la tastiera.');
+      setMicError('Dettatura vocale non supportata qui. Usa le risposte rapide o la tastiera.');
       return;
     }
 
-    stopSpeechRecognition();
+    abortPttRecognition();
     setMicError(null);
+    pttActiveRef.current = true;
+    pttSentRef.current = false;
+    pttFinalRef.current = '';
+    pttInterimRef.current = '';
+    setLiveTranscript('');
 
     try {
       const rec = new Ctor();
       rec.lang = 'it-IT';
-      rec.continuous = false; // Reliable Safari iOS hands-free turn loop
+      rec.continuous = true;
       rec.interimResults = true;
-
-      let finalPhrase = '';
 
       rec.onresult = (event) => {
         let interim = '';
@@ -730,54 +722,77 @@ export function ProScanLiveModal({
           }
         }
         if (committed.trim()) {
-          finalPhrase = `${finalPhrase} ${committed}`.trim();
+          pttFinalRef.current = `${pttFinalRef.current} ${committed}`.trim();
         }
-        setLiveTranscript((finalPhrase || interim).trim());
+        pttInterimRef.current = interim.trim();
+        setLiveTranscript(combinePttTranscript(pttFinalRef.current, pttInterimRef.current));
       };
 
       rec.onerror = (event) => {
         if (isFatalSpeechError(event.error)) {
-          setIsMicEnabled(false);
-          isMicEnabledRef.current = false;
-          setIsListening(false);
+          pttActiveRef.current = false;
+          pttSentRef.current = true;
+          recognitionRef.current = null;
+          setIsRecordingPtt(false);
+          setLiveTranscript('');
           setShowTextBar(true);
           setMicError(
-            `Microfono bloccato (${event.error}): usa "Premi per Parlare" o la tastiera.`,
+            `Microfono bloccato (${event.error}). Usa le risposte rapide o la tastiera.`,
           );
-          stopSpeechRecognition();
         }
       };
 
       rec.onend = () => {
-        setIsListening(false);
-        const spoken = finalPhrase.trim();
-        setLiveTranscript('');
-        if (spoken && !isLikelyAiEcho(spoken, lastAiReplyRef.current)) {
-          void sendTurnRef.current?.(spoken, { mode: 'voice_step' });
-          return;
+        // Never auto-restart! If the user already lifted their finger, send immediately.
+        if (!pttActiveRef.current) {
+          flushPttMessage();
+        } else {
+          // Safari ended early during hold: wait until user releases to send what was captured.
+          setIsRecordingPtt(false);
         }
-        scheduleMicRestart(SPEECH_RESUME_DELAY_MS);
       };
 
       recognitionRef.current = rec;
       rec.start();
-      setIsListening(true);
+      setIsRecordingPtt(true);
     } catch (err) {
-      setIsListening(false);
+      pttActiveRef.current = false;
+      pttSentRef.current = true;
+      setIsRecordingPtt(false);
       setMicError(err instanceof Error ? err.message : 'Microfono non avviabile.');
     }
-  }, [scheduleMicRestart, stopSpeechRecognition]);
+  }, [abortPttRecognition, flushPttMessage]);
 
-  useEffect(() => {
-    startListeningRef.current = startListening;
-  }, [startListening]);
+  // WhatsApp-style hold-to-talk release: stops recording and dispatches immediately
+  const finishPttHold = useCallback(() => {
+    if (!pttActiveRef.current) return;
+    pttActiveRef.current = false;
+    setIsRecordingPtt(false);
+
+    const rec = recognitionRef.current;
+    if (rec) {
+      try {
+        rec.stop();
+      } catch {
+        flushPttMessage();
+        return;
+      }
+      if (pttStopTimerRef.current) clearTimeout(pttStopTimerRef.current);
+      // Short grace period so iOS Safari delivers the final onresult before sending once
+      pttStopTimerRef.current = setTimeout(() => {
+        flushPttMessage();
+      }, 320);
+    } else {
+      flushPttMessage();
+    }
+  }, [flushPttMessage]);
 
   // Reset state cleanly on open -> ALWAYS show Briefing screen first (no auto hardware lock on iOS)
   useEffect(() => {
     if (!isOpen) {
       clearTimers();
       stopCameraStream();
-      stopSpeechRecognition();
+      abortPttRecognition();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -792,8 +807,7 @@ export function ProScanLiveModal({
     setStaticPhoto(null);
     setSpeechSupported(hasSpeech);
     setShowTextBar(!hasSpeech);
-    setIsMicEnabled(hasSpeech);
-    isMicEnabledRef.current = hasSpeech;
+    setIsRecordingPtt(false);
     setIsAiSpeaking(false);
     isAiSpeakingRef.current = false;
 
@@ -819,80 +833,50 @@ export function ProScanLiveModal({
     return () => {
       clearTimers();
       stopCameraStream();
-      stopSpeechRecognition();
+      abortPttRecognition();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
       setIsAiSpeaking(false);
     };
-  }, [clearTimers, isOpen, stopCameraStream, stopSpeechRecognition]);
+  }, [abortPttRecognition, clearTimers, isOpen, stopCameraStream]);
 
   // EXPLICIT iOS SAFARI USER GESTURE HANDLER:
-  // 1. Unlock speechSynthesis synchronously inside click event with greeting
-  // 2. Initialize getUserMedia video-only rear camera (playsInline + autoPlay)
-  // 3. After 300ms delay, start SpeechRecognition (it-IT) if AI isn't speaking
+  // 1. Initialize getUserMedia video-only rear camera (playsInline + autoPlay)
+  // 2. Unlock speechSynthesis synchronously inside click event with greeting (no auto mic loop!)
   const handleUnlockAndStartCall = () => {
     setPhase('call');
     phaseRef.current = 'call';
     setErrorNotice(null);
+    setMicError(null);
     setLastAiReply(PRO_SCAN_GREETING_IT);
 
     const hasSpeech = Boolean(getSpeechRecognitionCtor());
     setSpeechSupported(hasSpeech);
     setShowTextBar(!hasSpeech);
-    setIsMicEnabled(hasSpeech);
-    isMicEnabledRef.current = hasSpeech;
 
-    // 1. Camera first (video only, playsInline + autoPlay)
     void startLiveCamera();
 
-    // 2. Unlock window.speechSynthesis inside physical user gesture on iPhone Safari
     if (isAudioReplyOnRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      speakItalianAndResume(PRO_SCAN_GREETING_IT);
-    }
-
-    // 3. After 300ms, initialize SpeechRecognition (respects isAiSpeaking pause guard)
-    if (hasSpeech) {
-      if (micUnlockTimerRef.current) clearTimeout(micUnlockTimerRef.current);
-      micUnlockTimerRef.current = setTimeout(() => {
-        if (
-          isOpenRef.current &&
-          phaseRef.current === 'call' &&
-          isMicEnabledRef.current &&
-          !isAiSpeakingRef.current &&
-          !isProcessingRef.current
-        ) {
-          startListeningRef.current?.();
-        }
-      }, CAMERA_TO_MIC_DELAY_MS);
+      speakItalian(PRO_SCAN_GREETING_IT);
     }
   };
 
-  // Tactile "Premi per Parlare / Interrompi AI" control
-  const handlePrimaryVoiceButton = () => {
+  // Quick "Riascolta / Muto" button beside AI response bubble
+  const handleReplayOrMuteAi = () => {
     if (isAiSpeaking || (typeof window !== 'undefined' && window.speechSynthesis?.speaking)) {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
       isAiSpeakingRef.current = false;
       setIsAiSpeaking(false);
-      setIsMicEnabled(true);
-      isMicEnabledRef.current = true;
-      startListening();
       return;
     }
 
-    if (isMicEnabled && isListening) {
-      setIsMicEnabled(false);
-      isMicEnabledRef.current = false;
-      setLiveTranscript('');
-      stopSpeechRecognition();
-    } else {
-      setMicError(null);
-      setIsMicEnabled(true);
-      isMicEnabledRef.current = true;
-      startListening();
-    }
+    setIsAudioReplyOn(true);
+    isAudioReplyOnRef.current = true;
+    const textToSpeak = errorNotice || lowVisibilityWarning || lastAiReply;
+    speakItalian(textToSpeak, true);
   };
 
   const handlePhotoFile = async (fileList: FileList | null) => {
@@ -963,7 +947,7 @@ export function ProScanLiveModal({
 
   const handleFinishCall = async () => {
     if (isFinalizing) return;
-    stopSpeechRecognition();
+    abortPttRecognition();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -1013,7 +997,7 @@ export function ProScanLiveModal({
     ? 'thinking'
     : isAiSpeaking
       ? 'speaking'
-      : isMicEnabled && isListening
+      : isRecordingPtt
         ? 'listening'
         : 'muted';
 
@@ -1023,10 +1007,10 @@ export function ProScanLiveModal({
       : voiceState === 'speaking'
         ? 'In risposta'
         : voiceState === 'listening'
-          ? 'In ascolto'
-          : micError
-            ? 'Mic bloccato'
-            : 'In pausa';
+          ? 'Registrazione'
+          : !speechSupported
+            ? 'Usa tastiera'
+            : 'Pronto';
 
   const inIframe = isRunningInIframe();
 
@@ -1079,7 +1063,7 @@ export function ProScanLiveModal({
               type="button"
               onClick={onClose}
               aria-label="Chiudi PRO SCAN LIVE"
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-900/80 text-zinc-300 backdrop-blur-xl transition-all duration-150 hover:border-white/25 hover:text-zinc-100 active:scale-95"
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-900/80 text-zinc-300 backdrop-blur-xl transition-transform duration-75 hover:border-white/25 hover:text-zinc-100 active:scale-95"
             >
               <PhoneOff className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1124,7 +1108,7 @@ export function ProScanLiveModal({
                 type="button"
                 data-testid="pro-scan-unlock-btn"
                 onClick={handleUnlockAndStartCall}
-                className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
+                className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-transform duration-75 hover:bg-amber-400 active:scale-95"
               >
                 <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Sblocca Camera e Avvia Chiamata</span>
@@ -1135,7 +1119,7 @@ export function ProScanLiveModal({
                   type="button"
                   data-testid="pro-scan-briefing-photo-btn"
                   onClick={() => cameraInputRef.current?.click()}
-                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-transform duration-75 hover:border-white/25 active:scale-95"
                 >
                   <Camera className="h-4 w-4 text-amber-400" aria-hidden="true" />
                   <span>Scatta foto</span>
@@ -1143,7 +1127,7 @@ export function ProScanLiveModal({
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
-                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-transform duration-75 hover:border-white/25 active:scale-95"
                 >
                   <ImagePlus className="h-4 w-4 text-zinc-400" aria-hidden="true" />
                   <span>Galleria</span>
@@ -1222,7 +1206,7 @@ export function ProScanLiveModal({
                       type="button"
                       data-testid="pro-scan-fallback-camera-btn"
                       onClick={() => cameraInputRef.current?.click()}
-                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98]"
+                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-zinc-950 transition-transform duration-75 hover:bg-amber-400 active:scale-95"
                     >
                       <Camera className="h-4 w-4" aria-hidden="true" />
                       <span>Scatta foto con fotocamera</span>
@@ -1230,7 +1214,7 @@ export function ProScanLiveModal({
                     <button
                       type="button"
                       onClick={() => void startLiveCamera()}
-                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-200 transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-200 transition-transform duration-75 hover:border-white/25 active:scale-95"
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                       <span>Riprova video live</span>
@@ -1238,7 +1222,7 @@ export function ProScanLiveModal({
                     <button
                       type="button"
                       onClick={() => galleryInputRef.current?.click()}
-                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-300 transition-all duration-150 hover:border-white/25 active:scale-[0.98]"
+                      className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs font-medium text-zinc-300 transition-transform duration-75 hover:border-white/25 active:scale-95"
                     >
                       <ImagePlus className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                       <span>Carica dalla galleria</span>
@@ -1278,7 +1262,7 @@ export function ProScanLiveModal({
                       height: `${Math.min(48, Math.max(16, box.heightPct))}%`,
                     }}
                   >
-                    <div className="absolute bottom-2 left-2 inline-flex max-w-[92%] items-center rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-zinc-950">
+                    <div className="absolute top-2 left-2 inline-flex max-w-[92%] items-center rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-semibold text-zinc-950 shadow-sm">
                       <span className="truncate">{box.label}</span>
                     </div>
                   </div>
@@ -1319,7 +1303,7 @@ export function ProScanLiveModal({
                   type="button"
                   onClick={() => void startLiveCamera()}
                   aria-label="Torna al video live"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-zinc-950/85 px-3 text-xs font-medium text-emerald-300 backdrop-blur-xl transition-all duration-150 active:scale-95"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-zinc-950/85 px-3 text-xs font-medium text-emerald-300 backdrop-blur-xl transition-transform duration-75 active:scale-95"
                 >
                   <Video className="h-3.5 w-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Live</span>
@@ -1331,11 +1315,13 @@ export function ProScanLiveModal({
                 onClick={() => {
                   if (isAudioReplyOn && typeof window !== 'undefined' && 'speechSynthesis' in window) {
                     window.speechSynthesis.cancel();
+                    isAiSpeakingRef.current = false;
+                    setIsAiSpeaking(false);
                   }
                   setIsAudioReplyOn((v) => !v);
                 }}
                 aria-label={isAudioReplyOn ? 'Disattiva audio risposta' : 'Attiva audio risposta'}
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/85 text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 active:scale-95"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-zinc-950/85 text-zinc-200 backdrop-blur-xl transition-transform duration-75 hover:border-white/25 active:scale-95"
               >
                 {isAudioReplyOn ? (
                   <Volume2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
@@ -1348,281 +1334,353 @@ export function ProScanLiveModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Chiudi chiamata PRO SCAN LIVE"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-red-600 text-white transition-all duration-150 hover:bg-red-500 active:scale-95"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-red-600 text-white transition-transform duration-75 hover:bg-red-500 active:scale-95"
               >
                 <PhoneOff className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           </header>
 
-          {/* FLOATING CAPO CANTIERE TRANSCRIPT & QUICK OPTIONS */}
-          {(cameraStatus === 'live' || cameraStatus === 'photo') && !isDrawerExpanded && (
-            <div
-              data-hud-overlay="true"
-              className="animate-pro-view-in absolute inset-x-3 bottom-[calc(min(24dvh,132px)+0.5rem)] z-20 mx-auto max-w-xl space-y-2"
-            >
-              {liveTranscript && (
-                <div className="rounded-xl border border-amber-500/35 bg-zinc-950/85 px-3.5 py-2 text-xs text-amber-200 backdrop-blur-xl">
-                  “{liveTranscript}”
-                </div>
-              )}
-
-              <div className="rounded-2xl border border-white/10 bg-zinc-900/80 px-4 py-3 backdrop-blur-xl">
-                <p
-                  data-testid="pro-scan-ai-reply"
-                  className="text-xs leading-relaxed text-zinc-100"
-                >
-                  <span className="mr-1.5 font-semibold text-amber-400">Capo Cantiere:</span>
-                  {errorNotice || lowVisibilityWarning || lastAiReply}
-                </p>
-
-                {followUpQuestions.length > 0 && (
-                  <div
-                    data-testid="expert-followup-pills"
-                    className="mt-2.5 flex flex-wrap gap-1.5"
-                  >
-                    {followUpQuestions[0].options.map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        disabled={isProcessing || isFinalizing}
-                        onClick={() =>
-                          void sendTurnToDirector(`${followUpQuestions[0].question} → ${opt}`, {
-                            mode: 'voice_step',
-                          })
-                        }
-                        className="min-h-[34px] rounded-lg border border-white/15 bg-zinc-950/80 px-2.5 py-1 text-[11px] font-medium text-zinc-100 transition-all duration-150 hover:border-amber-500/60 hover:text-amber-300 active:scale-95 disabled:opacity-50"
-                      >
-                        {opt}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {showTextBar && (
-                <form onSubmit={handleSubmitCommand} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    enterKeyHint="send"
-                    value={commandInput}
-                    onChange={(e) => setCommandInput(e.target.value)}
-                    placeholder="Scrivi o detta con la tastiera..."
-                    aria-label="Messaggio per il Capo Cantiere"
-                    className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-white/15 bg-zinc-950/90 px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 backdrop-blur-xl focus:border-amber-500 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isProcessing || isFinalizing || !commandInput.trim()}
-                    aria-label="Invia messaggio"
-                    className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-amber-500 text-zinc-950 transition-all duration-150 active:scale-95 disabled:opacity-40"
-                  >
-                    {isProcessing ? (
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Send className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </form>
-              )}
-            </div>
-          )}
-
-          {/* BOTTOM GLASS CALL BAR & LIVE RECEIPT DRAWER */}
-          <section
-            data-hud-overlay="true"
-            data-testid="pro-scan-bottom-drawer"
-            className={`absolute inset-x-0 bottom-0 z-20 flex flex-col border-t border-white/10 bg-zinc-950/88 backdrop-blur-xl transition-all duration-300 pb-[max(0.6rem,env(safe-area-inset-bottom))] ${
-              isDrawerExpanded ? 'max-h-[72dvh]' : 'max-h-[24dvh]'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 sm:px-5">
-              <div className="min-w-0 flex-1">
-                {errorNotice ? (
-                  <p
-                    data-testid="pro-scan-real-error"
-                    className="flex items-center gap-1.5 truncate text-xs font-medium text-red-300"
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
-                    <span className="truncate">{errorNotice}</span>
-                  </p>
-                ) : detectedElementName ? (
-                  <p data-testid="detected-element-text" className="truncate text-xs text-emerald-300">
-                    <span className="font-semibold">Rilevato:</span> {detectedElementName}
-                  </p>
-                ) : micError ? (
-                  <p className="truncate text-xs text-amber-300">{micError}</p>
-                ) : (
-                  <p className="truncate text-xs text-zinc-400">
-                    {receiptItems.length > 0
-                      ? `${receiptItems.length} voci aggiunte · ${formatEuro(liveTotalEstimate)}`
-                      : 'Tocca un punto sullo schermo per ispezionarlo'}
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsDrawerExpanded((v) => !v)}
-                aria-expanded={isDrawerExpanded}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/25"
+          {/* NON-OVERLAPPING BOTTOM DOCK: Floating AI bubble + WhatsApp PTT & Quick-Reply Bar */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end">
+            {(cameraStatus === 'live' || cameraStatus === 'photo') && !isDrawerExpanded && (
+              <div
+                data-hud-overlay="true"
+                className="pointer-events-auto animate-pro-view-in mx-auto mb-2 w-full max-w-xl space-y-2 px-3"
               >
-                {isDrawerExpanded ? (
-                  <>
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    Riduci
-                  </>
-                ) : (
-                  <>
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    Voci ({receiptItems.length})
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* Tactile Call Controls */}
-            <div className="flex items-center gap-2 px-3.5 pb-2 sm:px-5">
-              <button
-                type="button"
-                data-testid="pro-scan-mute-speak-btn"
-                onClick={handlePrimaryVoiceButton}
-                className={`inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold whitespace-nowrap transition-all duration-150 active:scale-[0.98] ${
-                  isAiSpeaking
-                    ? 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400'
-                    : isMicEnabled && isListening
-                      ? 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                      : 'border border-white/15 bg-zinc-900 text-zinc-100 hover:border-amber-500/50'
-                }`}
-              >
-                {isAiSpeaking ? (
-                  <>
-                    <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Interrompi AI</span>
-                  </>
-                ) : isMicEnabled && isListening ? (
-                  <>
-                    <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Muto</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Premi per Parlare</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                aria-label={showTextBar ? 'Nascondi tastiera' : 'Scrivi messaggio'}
-                onClick={() => setShowTextBar((v) => !v)}
-                className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-zinc-900 text-zinc-300 transition-all duration-150 hover:border-white/25 hover:text-zinc-100 active:scale-95"
-              >
-                <Keyboard className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                disabled={
-                  isFinalizing ||
-                  (capturedFrames.length === 0 &&
-                    receiptItems.length === 0 &&
-                    transcriptHistory.length === 0 &&
-                    cameraStatus !== 'live' &&
-                    cameraStatus !== 'photo')
-                }
-                onClick={() => void handleFinishCall()}
-                className="inline-flex h-12 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40 whitespace-nowrap"
-              >
-                {isFinalizing ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    <span>Generazione...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Crea Preventivo</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            {isDrawerExpanded && (
-              <div className="space-y-3 overflow-y-auto border-t border-white/10 px-3.5 py-3 sm:px-5">
-                {errorNotice && (
-                  <div className="rounded-xl border border-red-500/35 bg-red-950/30 p-3 text-xs leading-relaxed text-red-200">
-                    <strong className="font-semibold text-red-300">Errore API: </strong>
-                    {errorNotice}
+                {liveTranscript && (
+                  <div className="rounded-xl border border-amber-500/45 bg-zinc-950/90 px-3.5 py-2 text-xs text-amber-200 backdrop-blur-xl">
+                    “{liveTranscript}”
                   </div>
                 )}
 
-                <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-3.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-zinc-200">
-                    <span>Voci rilevate ({receiptItems.length})</span>
-                    <span className="font-mono text-amber-400 tabular-nums">
-                      {formatEuro(liveTotalEstimate)}
-                    </span>
-                  </div>
-                  {receiptItems.length === 0 ? (
-                    <p className="mt-1.5 text-xs text-zinc-400">
-                      Nessuna voce ancora inserita. Rispondi alle domande tecniche per aggiungerle automaticamente.
+                <div className="rounded-2xl border border-white/10 bg-zinc-900/82 px-3.5 py-2.5 backdrop-blur-xl">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <p
+                      data-testid="pro-scan-ai-reply"
+                      className="min-w-0 flex-1 text-xs leading-relaxed text-zinc-100"
+                    >
+                      <span className="mr-1.5 font-semibold text-amber-400">Capo Cantiere:</span>
+                      {errorNotice || lowVisibilityWarning || lastAiReply}
                     </p>
-                  ) : (
-                    <div className="mt-2.5 divide-y divide-white/5 text-xs">
-                      {receiptItems.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 py-2 text-zinc-200"
-                        >
-                          <span className="min-w-0 truncate">
-                            {item.nome} ({item.quantita} {item.unita})
-                          </span>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span className="font-mono text-zinc-300 tabular-nums">
-                              {formatEuro(item.quantita * item.prezzoUnitario)}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Rimuovi ${item.nome}`}
-                              onClick={() =>
-                                setReceiptItems((prev) => prev.filter((i) => i.id !== item.id))
-                              }
-                              className="rounded p-1 text-zinc-500 hover:bg-red-950/60 hover:text-red-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      {totalLaborHours > 0 && (
-                        <div className="flex items-center justify-between pt-2 text-zinc-400">
-                          <span>Manodopera stimata ({totalLaborHours} h)</span>
-                          <span className="font-mono tabular-nums">
-                            {formatEuro(totalLaborHours * hourlyRate)}
-                          </span>
-                        </div>
+
+                    <button
+                      type="button"
+                      data-testid="pro-scan-ai-replay-mute-btn"
+                      onClick={handleReplayOrMuteAi}
+                      aria-label={isAiSpeaking ? 'Silenzia risposta AI' : 'Riascolta risposta AI'}
+                      className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-transform duration-75 active:scale-95 ${
+                        isAiSpeaking
+                          ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/15 bg-zinc-950/80 text-zinc-200 hover:border-amber-500/50 hover:text-amber-300'
+                      }`}
+                    >
+                      {isAiSpeaking ? (
+                        <>
+                          <VolumeX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Muto</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                          <span>Riascolta</span>
+                        </>
                       )}
+                    </button>
+                  </div>
+
+                  {followUpQuestions.length > 0 && (
+                    <div
+                      data-testid="expert-followup-pills"
+                      className="mt-2 flex flex-wrap gap-1.5"
+                    >
+                      {followUpQuestions[0].options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={isProcessing || isFinalizing}
+                          onClick={() =>
+                            void sendTurnToDirector(`${followUpQuestions[0].question} → ${opt}`, {
+                              mode: 'voice_step',
+                            })
+                          }
+                          className="min-h-[34px] rounded-lg border border-amber-500/35 bg-zinc-950/85 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition-transform duration-75 hover:border-amber-400 active:scale-95 disabled:opacity-50 disabled:active:scale-100"
+                        >
+                          {opt}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
 
-                {transcriptHistory.length > 0 && (
-                  <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-950/70 p-3.5 text-xs text-zinc-300">
-                    <p className="text-[11px] font-semibold text-amber-400">
-                      Trascrizione recente
-                    </p>
-                    {transcriptHistory.slice(-6).map((line, i) => (
-                      <p key={i} className="leading-snug text-zinc-300">
-                        {line}
-                      </p>
-                    ))}
-                  </div>
+                {showTextBar && (
+                  <form onSubmit={handleSubmitCommand} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      enterKeyHint="send"
+                      value={commandInput}
+                      onChange={(e) => setCommandInput(e.target.value)}
+                      placeholder="Scrivi o detta con la tastiera..."
+                      aria-label="Messaggio per il Capo Cantiere"
+                      className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-white/15 bg-zinc-950/92 px-3.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 backdrop-blur-xl focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isProcessing || isFinalizing || !commandInput.trim()}
+                      aria-label="Invia messaggio"
+                      className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-amber-500 text-zinc-950 transition-transform duration-75 active:scale-95 disabled:opacity-40 disabled:active:scale-100"
+                    >
+                      {isProcessing ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Send className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </form>
                 )}
               </div>
             )}
-          </section>
+
+            {/* BOTTOM GLASS WALKIE-TALKIE BAR & LIVE RECEIPT DRAWER */}
+            <section
+              data-hud-overlay="true"
+              data-testid="pro-scan-bottom-drawer"
+              className={`pointer-events-auto flex w-full flex-col border-t border-white/10 bg-zinc-950/90 backdrop-blur-xl transition-all duration-200 pb-[max(0.6rem,env(safe-area-inset-bottom))] ${
+                isDrawerExpanded ? 'max-h-[72dvh]' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 px-3.5 pt-2 pb-1.5 sm:px-5">
+                <div className="min-w-0 flex-1">
+                  {errorNotice ? (
+                    <p
+                      data-testid="pro-scan-real-error"
+                      className="flex items-center gap-1.5 truncate text-xs font-medium text-red-300"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+                      <span className="truncate">{errorNotice}</span>
+                    </p>
+                  ) : detectedElementName ? (
+                    <p data-testid="detected-element-text" className="truncate text-xs text-emerald-300">
+                      <span className="font-semibold">Rilevato:</span> {detectedElementName}
+                    </p>
+                  ) : micError ? (
+                    <p className="truncate text-xs text-amber-300">{micError}</p>
+                  ) : (
+                    <p className="truncate text-xs text-zinc-400">
+                      {receiptItems.length > 0
+                        ? `${receiptItems.length} voci · ${formatEuro(liveTotalEstimate)}`
+                        : 'Tocca lo schermo per ancorare'}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsDrawerExpanded((v) => !v)}
+                    aria-expanded={isDrawerExpanded}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-zinc-900/90 px-2.5 text-[11px] font-medium text-zinc-200 transition-transform duration-75 hover:border-white/25 active:scale-95"
+                  >
+                    {isDrawerExpanded ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        Riduci
+                      </>
+                    ) : (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                        Voci ({receiptItems.length})
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      isFinalizing ||
+                      (capturedFrames.length === 0 &&
+                        receiptItems.length === 0 &&
+                        transcriptHistory.length === 0 &&
+                        cameraStatus !== 'live' &&
+                        cameraStatus !== 'photo')
+                    }
+                    onClick={() => void handleFinishCall()}
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 text-[11px] font-bold text-zinc-950 transition-transform duration-75 hover:bg-amber-400 active:scale-95 disabled:opacity-40 disabled:active:scale-100 whitespace-nowrap"
+                  >
+                    {isFinalizing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <>
+                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Preventivo</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Single-row swipeable quick-reply pills for noisy job sites */}
+              <div
+                data-testid="quick-reply-pills"
+                className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto px-3.5 pb-2 sm:px-5"
+              >
+                {QUICK_REPLY_PILLS.map((label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={isProcessing || isFinalizing}
+                    onClick={() => void sendTurnToDirector(label, { mode: 'voice_step' })}
+                    className="min-h-[34px] shrink-0 rounded-lg border border-white/12 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition-transform duration-75 hover:border-amber-500/50 hover:text-amber-300 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Full-width WhatsApp-Style Hold-to-Talk + Keyboard Toggle */}
+              <div className="flex items-center gap-2 px-3.5 pb-2 sm:px-5">
+                <button
+                  type="button"
+                  data-testid="pro-scan-ptt-btn"
+                  disabled={isProcessing || isFinalizing}
+                  aria-label="Tieni premuto per parlare e inviare un messaggio vocale"
+                  aria-pressed={isRecordingPtt}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // Ignore unsupported pointer capture
+                    }
+                    startPttHold();
+                  }}
+                  onPointerUp={() => finishPttHold()}
+                  onPointerCancel={() => finishPttHold()}
+                  onLostPointerCapture={() => finishPttHold()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onKeyDown={(e) => {
+                    if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                      e.preventDefault();
+                      startPttHold();
+                    }
+                  }}
+                  onKeyUp={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      finishPttHold();
+                    }
+                  }}
+                  className={`no-callout touch-none inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-bold transition-transform duration-75 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap ${
+                    isRecordingPtt
+                      ? 'bg-emerald-500 text-zinc-950 ring-2 ring-emerald-300/70'
+                      : 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  }`}
+                >
+                  {isRecordingPtt ? (
+                    <>
+                      <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Rilascia per inviare</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                      <span>TIENI PREMUTO PER PARLARE (Vocale)</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="pro-scan-keyboard-toggle-btn"
+                  aria-label={showTextBar ? 'Nascondi tastiera' : 'Scrivi messaggio'}
+                  aria-expanded={showTextBar}
+                  onClick={() => setShowTextBar((v) => !v)}
+                  className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border transition-transform duration-75 active:scale-95 ${
+                    showTextBar
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                      : 'border-white/12 bg-zinc-900 text-zinc-300 hover:border-white/25 hover:text-zinc-100'
+                  }`}
+                >
+                  <Keyboard className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              {isDrawerExpanded && (
+                <div className="space-y-3 overflow-y-auto border-t border-white/10 px-3.5 py-3 sm:px-5">
+                  {errorNotice && (
+                    <div className="rounded-xl border border-red-500/35 bg-red-950/30 p-3 text-xs leading-relaxed text-red-200">
+                      <strong className="font-semibold text-red-300">Errore API: </strong>
+                      {errorNotice}
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-white/10 bg-zinc-900/70 p-3.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-zinc-200">
+                      <span>Voci rilevate ({receiptItems.length})</span>
+                      <span className="font-mono text-amber-400 tabular-nums">
+                        {formatEuro(liveTotalEstimate)}
+                      </span>
+                    </div>
+                    {receiptItems.length === 0 ? (
+                      <p className="mt-1.5 text-xs text-zinc-400">
+                        Nessuna voce ancora inserita. Tieni premuto per parlare o usa le risposte rapide.
+                      </p>
+                    ) : (
+                      <div className="mt-2.5 divide-y divide-white/5 text-xs">
+                        {receiptItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 py-2 text-zinc-200"
+                          >
+                            <span className="min-w-0 truncate">
+                              {item.nome} ({item.quantita} {item.unita})
+                            </span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="font-mono text-zinc-300 tabular-nums">
+                                {formatEuro(item.quantita * item.prezzoUnitario)}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Rimuovi ${item.nome}`}
+                                onClick={() =>
+                                  setReceiptItems((prev) => prev.filter((i) => i.id !== item.id))
+                                }
+                                className="rounded p-1 text-zinc-500 transition-transform duration-75 hover:bg-red-950/60 hover:text-red-400 active:scale-95"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        {totalLaborHours > 0 && (
+                          <div className="flex items-center justify-between pt-2 text-zinc-400">
+                            <span>Manodopera stimata ({totalLaborHours} h)</span>
+                            <span className="font-mono tabular-nums">
+                              {formatEuro(totalLaborHours * hourlyRate)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {transcriptHistory.length > 0 && (
+                    <div className="space-y-1.5 rounded-xl border border-white/10 bg-zinc-950/70 p-3.5 text-xs text-zinc-300">
+                      <p className="text-[11px] font-semibold text-amber-400">
+                        Trascrizione recente
+                      </p>
+                      {transcriptHistory.slice(-6).map((line, i) => (
+                        <p key={i} className="leading-snug text-zinc-300">
+                          {line}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
         </>
       )}
     </div>

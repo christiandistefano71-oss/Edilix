@@ -26,9 +26,25 @@
     letter-spacing: -0.02em;
   }
 
-  button, a, input, select, textarea {
+  button, a, input, select, textarea, [role="button"], label {
     outline-color: #f59e0b;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
+}
+
+.no-callout {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .tabular-nums {

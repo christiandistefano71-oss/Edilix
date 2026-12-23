@@ -36,8 +36,9 @@ export function computeCompressedDimensions(
 }
 
 /**
- * Picks the most natural Italian SpeechSynthesis voice available on the device
- * (prefers Apple Enhanced/Premium/Siri or Google Italiano voices).
+ * Picks the most natural Italian SpeechSynthesis voice available on the device,
+ * strongly preferring Apple iOS Enhanced / Premium / Alice / Luca / Federica voices
+ * (and natural/Google voices) over robotic base/compact voices.
  */
 export function pickBestItalianVoice<T extends { lang: string; name: string }>(
   voices: readonly T[],
@@ -53,10 +54,36 @@ export function pickBestItalianVoice<T extends { lang: string; name: string }>(
     const l = (voice.lang || '').toLowerCase().replace('_', '-');
     let score = 0;
     if (l === 'it-it') score += 20;
+    if (n.includes('premium')) score += 36;
+    if (
+      n.includes('enhanced') ||
+      n.includes('migliorat') ||
+      n.includes('natural') ||
+      n.includes('neural') ||
+      n.includes('siri')
+    ) {
+      score += 28;
+    }
+    if (
+      n.includes('alice') ||
+      n.includes('luca') ||
+      n.includes('federica') ||
+      n.includes('paola') ||
+      n.includes('emma') ||
+      n.includes('elsa')
+    ) {
+      score += 18;
+    }
     if (n.includes('google')) score += 15;
-    if (n.includes('alice') || n.includes('luca') || n.includes('federica') || n.includes('paola')) score += 14;
-    if (n.includes('enhanced') || n.includes('premium') || n.includes('natural')) score += 18;
-    if (n.includes('compact')) score -= 5;
+    if (
+      n.includes('compact') ||
+      n.includes('novelty') ||
+      n.includes('eloquence') ||
+      n.includes('espeak') ||
+      n.includes('robot')
+    ) {
+      score -= 25;
+    }
     return score;
   };
 

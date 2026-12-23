@@ -30,14 +30,23 @@ test('computeCompressedDimensions scales down preserving aspect ratio to max 720
   assert.deepEqual(computeCompressedDimensions(640, 480, 720), { width: 640, height: 480 });
 });
 
-test('pickBestItalianVoice prefers natural/Google Italian voices', () => {
+test('pickBestItalianVoice prefers iOS Enhanced/Premium/Alice/Luca over robotic base voices', () => {
   const voices = [
     { lang: 'en-US', name: 'Samantha' },
     { lang: 'it-IT', name: 'Compact Italian' },
     { lang: 'it-IT', name: 'Google italiano' },
+    { lang: 'it-IT', name: 'Alice (Enhanced)' },
     { lang: 'it-CH', name: 'Luca' },
   ];
-  assert.equal(pickBestItalianVoice(voices)?.name, 'Google italiano');
+  assert.equal(pickBestItalianVoice(voices)?.name, 'Alice (Enhanced)');
+  assert.equal(
+    pickBestItalianVoice([
+      { lang: 'it-IT', name: 'Alice' },
+      { lang: 'it-IT', name: 'Luca (Premium)' },
+      { lang: 'it-IT', name: 'Eloquence Italian' },
+    ])?.name,
+    'Luca (Premium)',
+  );
   assert.equal(pickBestItalianVoice([{ lang: 'en-US', name: 'Alex' }]), null);
 });
 

@@ -255,7 +255,7 @@ export function QuoteResultView({
             <button
               type="button"
               onClick={onBackToNew}
-              className="inline-flex min-h-[42px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-zinc-900/75 px-3.5 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-all duration-150 hover:border-white/25 hover:text-zinc-50 active:scale-[0.98]"
+              className="inline-flex min-h-[42px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-zinc-900/75 px-3.5 py-2 text-xs font-medium text-zinc-200 backdrop-blur-xl transition-transform duration-75 hover:border-white/25 hover:text-zinc-50 active:scale-95"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Nuovo sopralluogo
@@ -291,7 +291,7 @@ export function QuoteResultView({
             <button
               type="button"
               onClick={handleCopyWhatsApp}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-zinc-700 bg-[#18181b] px-3 py-2 text-xs font-semibold text-zinc-200 transition-colors hover:border-zinc-500 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-zinc-700 bg-[#18181b] px-3 py-2 text-xs font-semibold text-zinc-200 transition-transform duration-75 hover:border-zinc-500 active:scale-95 whitespace-nowrap"
             >
               {copiedWhatsApp ? (
                 <>
@@ -309,7 +309,7 @@ export function QuoteResultView({
               href={whatsappHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-emerald-600/60 bg-emerald-950/40 px-3 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-900/50 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-emerald-600/60 bg-emerald-950/40 px-3 py-2 text-xs font-semibold text-emerald-300 transition-transform duration-75 hover:bg-emerald-900/50 active:scale-95 whitespace-nowrap"
             >
               <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
               Invia Preventivo al Cliente
@@ -318,7 +318,7 @@ export function QuoteResultView({
               type="button"
               data-testid="supplier-order-btn"
               onClick={() => setIsSupplierOrderOpen(true)}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-500/50 bg-[#18181b] px-3 py-2 text-xs font-semibold text-amber-400 transition-colors hover:bg-amber-500/10 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-500/50 bg-[#18181b] px-3 py-2 text-xs font-semibold text-amber-400 transition-transform duration-75 hover:bg-amber-500/10 active:scale-95 whitespace-nowrap"
             >
               <PackageCheck className="h-3.5 w-3.5" aria-hidden="true" />
               Invia Ordine Materiali al Fornitore
@@ -327,7 +327,7 @@ export function QuoteResultView({
               type="button"
               data-testid="open-passport-btn"
               onClick={() => setIsPassportOpen(true)}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-zinc-700 bg-[#18181b] px-3 py-2 text-xs font-semibold text-zinc-200 transition-colors hover:border-amber-500/70 hover:text-amber-300 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-zinc-700 bg-[#18181b] px-3 py-2 text-xs font-semibold text-zinc-200 transition-transform duration-75 hover:border-amber-500/70 hover:text-amber-300 active:scale-95 whitespace-nowrap"
             >
               <Award className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
               Passaporto QR
@@ -336,7 +336,7 @@ export function QuoteResultView({
               type="button"
               disabled={isExportingPdf}
               onClick={() => void handleExportPdf()}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950 transition-transform duration-75 hover:bg-amber-400 active:scale-95 disabled:opacity-60 disabled:active:scale-100 whitespace-nowrap"
             >
               {isExportingPdf ? (
                 <>
@@ -368,7 +368,7 @@ export function QuoteResultView({
             <a
               href={exportedPdf.url}
               download={exportedPdf.filename}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 font-bold text-zinc-950 hover:bg-emerald-400 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 font-bold text-zinc-950 transition-transform duration-75 hover:bg-emerald-400 active:scale-95 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Scarica file .PDF
@@ -530,7 +530,7 @@ export function QuoteResultView({
               <button
                 type="button"
                 onClick={handleAddMaterial}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#09090b] px-3 py-2 text-xs font-semibold text-amber-400 transition-colors hover:border-amber-500 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#09090b] px-3 py-2 text-xs font-semibold text-amber-400 transition-transform duration-75 hover:border-amber-500 active:scale-95 whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Aggiungi Materiale
@@ -569,7 +569,7 @@ export function QuoteResultView({
                         type="button"
                         onClick={() => handleRemoveMaterial(item.id)}
                         aria-label={`Elimina ${item.nome}`}
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 hover:text-red-400"
+                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 transition-transform duration-75 hover:text-red-400 active:scale-95"
                       >
                         <Trash2 className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -770,7 +770,7 @@ export function QuoteResultView({
                             type="button"
                             onClick={() => handleRemoveMaterial(item.id)}
                             aria-label={`Elimina ${item.nome}`}
-                            className="rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-red-950/50 hover:text-red-400"
+                            className="rounded-md p-1.5 text-zinc-500 transition-transform duration-75 hover:bg-red-950/50 hover:text-red-400 active:scale-95"
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
                           </button>
@@ -1041,7 +1041,7 @@ export function QuoteResultView({
                 type="button"
                 onClick={() => setIsSupplierOrderOpen(false)}
                 aria-label="Chiudi ordine fornitore"
-                className="rounded-lg border border-zinc-800 p-2 text-zinc-400 hover:text-zinc-100"
+                className="rounded-lg border border-zinc-800 p-2 text-zinc-400 transition-transform duration-75 hover:text-zinc-100 active:scale-95"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1066,7 +1066,7 @@ export function QuoteResultView({
                     // Ignore clipboard fallback
                   }
                 }}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#09090b] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:border-zinc-500"
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#09090b] px-3.5 py-2 text-xs font-semibold text-zinc-200 transition-transform duration-75 hover:border-zinc-500 active:scale-95"
               >
                 {copiedOrder ? (
                   <>

@@ -53,3 +53,27 @@ export function mergeTranscriptChunk(existing: string, chunk: string): string {
   const cleanExisting = existing.trim();
   return cleanExisting ? `${cleanExisting} ${cleanChunk}` : cleanChunk;
 }
+
+/**
+ * Always-available one-tap quick replies for noisy job sites inside PRO SCAN.
+ */
+export const QUICK_REPLY_PILLS = [
+  'Sì, confermo',
+  'Quanto costa?',
+  'Aggiungi manodopera',
+  'Cambia misure',
+] as const;
+
+/**
+ * Combines finalized SpeechRecognition chunks with the latest interim phrase
+ * so releasing a WhatsApp-style hold-to-talk button never drops the last word.
+ */
+export function combinePttTranscript(finalized: string, interim: string): string {
+  const f = finalized.trim();
+  const i = interim.trim();
+  if (!f) return i;
+  if (!i) return f;
+  if (i.toLowerCase().startsWith(f.toLowerCase())) return i;
+  return `${f} ${i}`.trim();
+}
+

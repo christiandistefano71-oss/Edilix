@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   IOS_SPEECH_RESTART_DELAY_MS,
+  QUICK_REPLY_PILLS,
+  combinePttTranscript,
   decideSpeechRestart,
   isFatalSpeechError,
   isLikelyAiEcho,
@@ -77,3 +79,26 @@ test('mergeTranscriptChunk cleanly joins finalized dictation chunks', () => {
   assert.equal(mergeTranscriptChunk('Parete 4 per 3', 'due mani bianco'), 'Parete 4 per 3 due mani bianco');
   assert.equal(mergeTranscriptChunk('Testo', '   '), 'Testo');
 });
+
+test('QUICK_REPLY_PILLS exposes expected one-tap job-site commands', () => {
+  assert.deepEqual([...QUICK_REPLY_PILLS], [
+    'Sì, confermo',
+    'Quanto costa?',
+    'Aggiungi manodopera',
+    'Cambia misure',
+  ]);
+});
+
+test('combinePttTranscript preserves finalized text and trailing interim words', () => {
+  assert.equal(combinePttTranscript('', 'sostituisci sifone'), 'sostituisci sifone');
+  assert.equal(combinePttTranscript('sostituisci sifone', ''), 'sostituisci sifone');
+  assert.equal(
+    combinePttTranscript('sostituisci sifone', 'da 40 mm'),
+    'sostituisci sifone da 40 mm',
+  );
+  assert.equal(
+    combinePttTranscript('sostituisci sifone', 'Sostituisci sifone da 40 mm'),
+    'Sostituisci sifone da 40 mm',
+  );
+});
+
