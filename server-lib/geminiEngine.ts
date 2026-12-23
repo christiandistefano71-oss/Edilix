@@ -3,8 +3,8 @@ import {
   GEMINI_MODEL,
   resolveServerGeminiApiKey,
   stripDataUrlPrefix,
-} from '../src/utils/geminiPayload';
-import { stripAudioDataUrlPrefix } from '../src/utils/audioRecorder';
+} from '../src/utils/geminiPayload.ts';
+import { stripAudioDataUrlPrefix } from '../src/utils/audioRecorder.ts';
 
 export class GeminiEngineError extends Error {
   status: number;

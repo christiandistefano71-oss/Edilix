@@ -6,8 +6,8 @@ import {
   GeminiEngineError,
   runAnalyzeWithGemini,
   runProScanStepWithGemini,
-} from './server-lib/geminiEngine';
-import { GEMINI_MODEL, resolveServerGeminiApiKey } from './src/utils/geminiPayload';
+} from './server-lib/geminiEngine.ts';
+import { GEMINI_MODEL, resolveServerGeminiApiKey } from './src/utils/geminiPayload.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
