@@ -4,6 +4,7 @@ import {
   resolveServerGeminiApiKey,
   stripDataUrlPrefix,
 } from '../src/utils/geminiPayload';
+import { stripAudioDataUrlPrefix } from '../src/utils/audioRecorder';
 
 export class GeminiEngineError extends Error {
   status: number;
@@ -121,11 +122,15 @@ export const PRO_SCAN_STEP_SCHEMA = {
     },
     detectedElement: {
       type: 'string',
-      description: 'Nome tecnico preciso di ciò che è realmente visibile nella foto. Stringa vuota "" se visibilityStatus != "clear".',
+      description: 'Nome tecnico preciso di ciò che è realmente visibile nella foto (es. Miscelatore monocomando lavabo, Sifone a bottiglia ottone, Quadro elettrico 12 moduli, Presa bipasso, Crepa intonaco). Vuoto "" solo se il fotogramma è completamente nero/buio.',
+    },
+    transcribedUserText: {
+      type: 'string',
+      description: 'Se è stato inviato un clip audio vocale, trascrivi fedelmente parola per parola ciò che ha detto l’artigiano in italiano. Altrimenti stringa vuota "".',
     },
     spokenReply: {
       type: 'string',
-      description: 'Risposta vocale breve in italiano (max 30 parole) da leggere con speechSynthesis. Se scura, mossa o poco chiara chiedi chiarimenti tecnici o di avvicinare/illuminare la zona.',
+      description: 'Risposta vocale breve e risolutiva in italiano (max 2 frasi autorevoli) da leggere con speechSynthesis.',
     },
     arBox: {
       type: 'object',
@@ -313,42 +318,47 @@ export async function runProScanStepWithGemini(body: Record<string, unknown>) {
   const rawMime = typeof body.imageMimeType === 'string' ? body.imageMimeType : 'image/jpeg';
   const cleanedImg = stripDataUrlPrefix(rawImage, rawMime);
 
-  if (!transcript && !cleanedImg.base64) {
+  const rawAudio = typeof body.audioBase64 === 'string' ? body.audioBase64 : '';
+  const rawAudioMime = typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mp4';
+  const cleanedAudio = stripAudioDataUrlPrefix(rawAudio, rawAudioMime);
+
+  if (!transcript && !cleanedImg.base64 && !cleanedAudio.base64) {
     throw new GeminiEngineError(
       400,
-      'Fornisci un fotogramma video/foto o una frase vocale da inviare a Gemini.',
+      'Fornisci un fotogramma video/foto, un messaggio vocale o un testo da inviare a Gemini.',
     );
   }
 
   const ai = createGeminiClient();
 
-  const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un maestro di cantiere italiano con 30 anni di esperienza (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², sanitari, piastrelle, rubinetteria, prese, intonaci, cartongesso).
-Stai conducendo una CHIAMATA VOCALE CONTINUA a mani libere con l'artigiano sul cantiere.
+  const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
 
 REGOLE FERREE:
-1. ZERO INVENZIONI: osserva attentamente SOLO ciò che è realmente inquadrato nel fotogramma del bagno/stanza (es. sanitari, WC a terra/sospeso, piastrelle, rubinetteria, sifone, prese, quadro elettrico, tubi, crepe).
-2. SE L'INQUADRATURA È BUIA, MOSSA, COPERTA O POCO CHIARA:
-   - Restituisci visibilityStatus: "dark" | "blurry" | "covered" | "unclear"
-   - detectedElement: ""
-   - spokenReply: "Non vedo bene l'inquadratura, avvicina la fotocamera o fai luce."
-   - addedItems: []
-   - followUpQuestions: []
-   - readyToQuote: false
-   - OMETTI arBox.
-3. STILE DA CAPO CANTIERE AL TELEFONO (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
-   - Rispondi in modo diretto, tecnico e autorevole in italiano, perfetto per SpeechSynthesis.
-   - Esempio: "Vedo un sifone in ottone ossidato con perdita sul raccordo. Sostituiamo tutto con un kit PVC da 40 mm?"
+1. IDENTIFICAZIONE IMMEDIATA E RISOLUTA (ALTA DEFINIZIONE):
+   - Identifica SUBITO il componente tecnico visibile nell'inquadratura (miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle, raccordi, valvole) anche a 1-2 metri di distanza e con normale luce interna!
+   - Non essere mai esitante e non rifiutare un'immagine normale o leggermente sfocata: dai la tua migliore valutazione tecnica reale e fai subito domande tecniche mirate (diametro, marca, stato, misure).
+2. DICI "illumina meglio" SOLO SE L'INQUADRATURA È COMPLETAMENTE NERA O BUIA:
+   - Restituisci visibilityStatus: "dark" (o "covered") SOLO se l'immagine è completamente nera, buia o coperta da un dito/oggetto.
+   - In TUTTI gli altri casi restituisci visibilityStatus: "clear", compila detectedElement in modo sintetico e preciso (es. "Miscelatore cromato lavabo", "Sifone PVC sottolavello", "Quadro elettrico") e fornisci arBox.
+3. AUDIO NATIVO DELL'ARTIGIANO:
+   - Se è allegato un file audio, ascolta attentamente la voce italiana dell'artigiano e trascrivi fedelmente parola per parola nel campo "transcribedUserText".
+   - Se non c'è audio, lascia "transcribedUserText": "".
+   - Rispondi direttamente a ciò che l'artigiano ha detto a voce integrando quello che vedi nel fotogramma HD.
+4. STILE DA CAPO CANTIERE (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
+   - Rispondi in modo diretto, tecnico e autorevole in italiano, perfetto per la lettura vocale.
    - Niente elenchi puntati, niente asterischi, niente convenevoli inutili.
-4. VOCI REALI DI PREVENTIVO (${fornitorePreferito}): aggiungi in "addedItems" SOLO prodotti commerciali reali effettivamente concordati o chiaramente necessari, con prezzi netti medi italiani in Euro (IVA esclusa). Se servono ancora misure o conferme, lascia "addedItems": [] e fai 1 domanda tecnica mirata in "followUpQuestions" con opzioni rapide.`;
+5. VOCI REALI DI PREVENTIVO (${fornitorePreferito}): aggiungi in "addedItems" SOLO prodotti commerciali reali effettivamente concordati o chiaramente necessari, con prezzi netti medi italiani in Euro (IVA esclusa). Se servono ancora misure o conferme, lascia "addedItems": [] e fai 1 domanda tecnica mirata in "followUpQuestions" con opzioni rapide.`;
 
   const promptText = [
     `Modalità turno: ${
       scanMode === 'inspect_tap'
-        ? 'ISPEZIONE AL TOCCO SU FOTOGRAMMA IN DIRETTA'
-        : 'STREAMING FOTOGRAMMA + DOMANDA VOCALE IN DIRETTA'
+        ? 'ISPEZIONE AL TOCCO SU FOTOGRAMMA HD'
+        : cleanedAudio.base64
+          ? 'MESSAGGIO VOCALE NATIVO + FOTOGRAMMA HD'
+          : 'FOTOGRAMMA HD + RICHIESTA TECNICA'
     }.`,
     tapPoint
-      ? `Coordinate toccate dall'artigiano sul fotogramma: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%.`
+      ? `Coordinate toccate dall'artigiano sul fotogramma: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%. Concentrati esattamente su ciò che si trova in quel punto.`
       : '',
     `Settore: ${categoria}. Fornitore: ${fornitorePreferito}. Tariffa oraria: €${tariffaOraria}/h.`,
     existingItemNames.length > 0
@@ -357,15 +367,18 @@ REGOLE FERREE:
     conversationHistory.length > 0
       ? `Contesto recente conversazione:\n- ${conversationHistory.join('\n- ')}`
       : '',
-    transcript
-      ? `Frase pronunciata dall'artigiano: "${transcript}"`
-      : 'Analizza ciò che vedi realmente nel fotogramma, descrivilo brevemente e chiedi le misure o conferme tecniche mancanti.',
+    cleanedAudio.base64
+      ? 'Ascolta la registrazione audio allegata, trascrivila integralmente in "transcribedUserText" e rispondi tecnicamente riferendoti anche al fotogramma HD allegato.'
+      : transcript
+        ? `Richiesta dell'artigiano: "${transcript}"`
+        : 'Identifica subito il componente principale visibile nel fotogramma HD, descrivilo brevemente e fai una domanda tecnica mirata per il preventivo.',
   ]
     .filter(Boolean)
     .join('\n');
 
   const inputBlocks: Array<
     | { type: 'image'; mime_type: string; data: string }
+    | { type: 'audio'; mime_type: string; data: string }
     | { type: 'text'; text: string }
   > = [];
 
@@ -374,6 +387,13 @@ REGOLE FERREE:
       type: 'image',
       mime_type: cleanedImg.mimeType,
       data: cleanedImg.base64,
+    });
+  }
+  if (cleanedAudio.base64) {
+    inputBlocks.push({
+      type: 'audio',
+      mime_type: cleanedAudio.mimeType,
+      data: cleanedAudio.base64,
     });
   }
   inputBlocks.push({ type: 'text', text: promptText });
@@ -401,13 +421,13 @@ REGOLE FERREE:
     }
 
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (parsed.visibilityStatus && parsed.visibilityStatus !== 'clear') {
+    if (parsed.visibilityStatus === 'dark' || parsed.visibilityStatus === 'covered') {
       parsed.detectedElement = '';
       parsed.addedItems = [];
       delete parsed.arBox;
       parsed.followUpQuestions = [];
       parsed.readyToQuote = false;
-      parsed.spokenReply = "Non vedo bene l'elemento, avvicina la fotocamera o illumina la zona";
+      parsed.spokenReply = "L'inquadratura è completamente buia, illumina meglio la zona.";
     }
     return parsed;
   } catch (error) {

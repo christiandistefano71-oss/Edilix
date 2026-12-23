@@ -52,3 +52,20 @@ test('assessFrameQuality accepts sharp well-lit technical frame', () => {
   assert.equal(report.reason, 'ok');
   assert.equal(report.message, '');
 });
+
+test('assessFrameQuality accepts modest indoor lighting with visible detail', () => {
+  const buf = new Uint8ClampedArray(32 * 32 * 4);
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      const idx = (y * 32 + x) * 4;
+      const stripe = (x + y) % 6 < 3 ? 28 : 12;
+      buf[idx] = stripe;
+      buf[idx + 1] = stripe;
+      buf[idx + 2] = stripe;
+      buf[idx + 3] = 255;
+    }
+  }
+  const report = assessFrameQuality(buf, 32, 32);
+  assert.equal(report.isUsable, true);
+  assert.equal(report.reason, 'ok');
+});

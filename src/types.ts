@@ -158,6 +158,8 @@ export type ScanVisibilityStatus = 'clear' | 'dark' | 'blurry' | 'unclear' | 'co
 
 export interface ProScanStepRequest {
   transcript: string;
+  audioBase64?: string;
+  audioMimeType?: string;
   mode?: 'voice_step' | 'inspect_tap';
   tapPoint?: {
     xPct: number;
@@ -176,6 +178,7 @@ export interface ProScanStepRequest {
 export interface ProScanStepResponse {
   visibilityStatus?: ScanVisibilityStatus;
   detectedElement?: string;
+  transcribedUserText?: string;
   spokenReply: string;
   arBox?: ArHighlightBox;
   followUpQuestions?: TechnicalFollowUpQuestion[];

@@ -9,6 +9,7 @@ import {
   formatGeminiApiError,
   stripDataUrlPrefix,
 } from './geminiPayload';
+import { stripAudioDataUrlPrefix } from './audioRecorder';
 
 const ANALYZE_SCHEMA = {
   type: 'OBJECT',
@@ -53,6 +54,7 @@ const PRO_SCAN_SCHEMA = {
   properties: {
     visibilityStatus: { type: 'STRING' },
     detectedElement: { type: 'STRING' },
+    transcribedUserText: { type: 'STRING' },
     spokenReply: { type: 'STRING' },
     arBox: {
       type: 'OBJECT',
@@ -114,24 +116,22 @@ function buildTechnicalDirectorSystemPrompt(
   mode: 'pro_scan' | 'preventivo' | 'diagnostica',
 ): string {
   if (mode === 'pro_scan') {
-    return `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un maestro di cantiere italiano con 30 anni di esperienza (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri scarichi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², ceramiche, sanitari, rubinetteria, prese, intonaci, cartongesso).
-Stai facendo una CHIAMATA VOCALE IN DIRETTA a mani libere con l'artigiano sul cantiere.
+    return `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri scarichi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
 
 REGOLE FERREE:
-1. ZERO INVENZIONI: osserva con attenzione SOLO ciò che è realmente inquadrato nel fotogramma del bagno/stanza (es. sanitari, WC a terra/sospeso, piastrelle, rubinetteria, sifone, prese, quadro elettrico, tubi, crepe).
-2. SE IL FOTOGRAMMA È BUIO, MOSSO, COPERTO O NON SI DISTINGUE NULLA:
-   - visibilityStatus: "dark" | "blurry" | "covered" | "unclear"
-   - detectedElement: ""
-   - spokenReply: "Non vedo bene l'inquadratura, avvicina la fotocamera o fai luce."
-   - addedItems: []
-   - followUpQuestions: []
-   - readyToQuote: false
-   - ometti arBox.
-3. STILE DA CAPO CANTIERE AL TELEFONO (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
-   - Parla in modo diretto, tecnico e autorevole in italiano, come un Capo Cantiere esperto.
-   - Esempio: "Vedo un sifone in ottone ossidato con perdita sul raccordo. Sostituiamo tutto con un kit PVC da 40 mm?"
+1. IDENTIFICAZIONE IMMEDIATA E RISOLUTA (ALTA DEFINIZIONE):
+   - Identifica SUBITO il componente tecnico visibile nell'inquadratura (miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle, raccordi, valvole) anche a 1-2 metri di distanza e con normale luce interna!
+   - Non essere esitante: dai la tua migliore valutazione tecnica reale e proponi subito domande tecniche mirate (diametro, misure, stato, sostituzione).
+2. DICI "illumina meglio" SOLO SE L'INQUADRATURA È COMPLETAMENTE NERA O BUIA:
+   - visibilityStatus: "dark" (o "covered") SOLO se il fotogramma è completamente nero, buio o coperto.
+   - In TUTTI gli altri casi usa visibilityStatus: "clear", compila detectedElement in modo sintetico e preciso e fornisci arBox.
+3. AUDIO NATIVO DELL'ARTIGIANO:
+   - Se è allegato un audio, ascoltalo e trascrivi fedelmente parola per parola in italiano nel campo "transcribedUserText". Altrimenti lascia "transcribedUserText": "".
+   - Rispondi subito integrando voce dell'artigiano e fotogramma HD.
+4. STILE DA CAPO CANTIERE (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
+   - Parla in modo diretto, tecnico e autorevole in italiano, perfetto per la lettura vocale.
    - Niente elenchi puntati, niente asterischi, niente convenevoli inutili.
-4. VOCI REALI DI PREVENTIVO (${fornitorePreferito}):
+5. VOCI REALI DI PREVENTIVO (${fornitorePreferito}):
    - Aggiungi in "addedItems" SOLO componenti commerciali reali appena concordati o chiaramente necessari con prezzi netti medi italiani in Euro (IVA esclusa). Se mancano ancora conferme/misure, lascia "addedItems": [] e fai 1 domanda tecnica precisa in "followUpQuestions" con opzioni rapide.`;
   }
 
@@ -311,8 +311,19 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
         });
       }
     }
+    const cleanedAudio = payload.audioBase64
+      ? stripAudioDataUrlPrefix(payload.audioBase64, payload.audioMimeType || 'audio/mp4')
+      : { base64: '', mimeType: 'audio/mp4' };
+    if (cleanedAudio.base64) {
+      parts.push({
+        inlineData: {
+          mimeType: cleanedAudio.mimeType,
+          data: cleanedAudio.base64,
+        },
+      });
+    }
     const promptText = [
-      `Modalità: ${payload.mode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO' : 'CHIAMATA VOCALE CONTINUA'}.`,
+      `Modalità: ${payload.mode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
       payload.tapPoint
         ? `Punto toccato: X=${Math.round(payload.tapPoint.xPct)}%, Y=${Math.round(payload.tapPoint.yPct)}%.`
         : '',
@@ -323,9 +334,11 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
       payload.conversationHistory && payload.conversationHistory.length > 0
         ? `Storico recente:\n- ${payload.conversationHistory.slice(-6).join('\n- ')}`
         : '',
-      payload.transcript
-        ? `Artigiano ha detto: "${payload.transcript}"`
-        : 'Osserva il fotogramma e avvia il dialogo tecnico con 1 domanda mirata (max 2-3 frasi brevi).',
+      cleanedAudio.base64
+        ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
+        : payload.transcript
+          ? `Artigiano ha detto: "${payload.transcript}"`
+          : 'Identifica subito ciò che vedi nel fotogramma HD e fai 1 domanda tecnica mirata.',
     ]
       .filter(Boolean)
       .join('\n');
@@ -338,11 +351,11 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
       PRO_SCAN_SCHEMA,
     )) as ProScanStepResponse;
 
-    if (parsed.visibilityStatus && parsed.visibilityStatus !== 'clear') {
+    if (parsed.visibilityStatus === 'dark' || parsed.visibilityStatus === 'covered') {
       return {
         visibilityStatus: parsed.visibilityStatus,
         detectedElement: '',
-        spokenReply: "Non vedo bene l'inquadratura, avvicina la fotocamera o fai luce.",
+        spokenReply: "L'inquadratura è completamente buia, illumina meglio la zona.",
         followUpQuestions: [],
         readyToQuote: false,
         addedItems: [],

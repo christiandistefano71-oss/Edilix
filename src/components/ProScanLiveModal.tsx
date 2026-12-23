@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AlertTriangle,
   Camera,
@@ -11,10 +12,10 @@ import {
   ListChecks,
   Loader2,
   Mic,
-  MicOff,
   PhoneOff,
   RefreshCw,
   Send,
+  Square,
   Trash2,
   Video,
   Volume2,
@@ -34,11 +35,13 @@ import {
   assessFrameQuality,
   isRunningInIframe,
 } from '../utils/visionQuality';
+import { QUICK_REPLY_PILLS } from '../utils/speechLogic';
 import {
-  QUICK_REPLY_PILLS,
-  combinePttTranscript,
-  isFatalSpeechError,
-} from '../utils/speechLogic';
+  formatRecordingTimer,
+  normalizeAudioMimeType,
+  pickSupportedRecorderMimeType,
+  stripAudioDataUrlPrefix,
+} from '../utils/audioRecorder';
 import {
   LIVE_FRAME_JPEG_QUALITY,
   LIVE_FRAME_MAX_WIDTH,
@@ -68,41 +71,21 @@ interface ProScanLiveModalProps {
   }) => Promise<void> | void;
 }
 
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0: { transcript: string };
+function hasMediaRecorderSupport(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    typeof MediaRecorder !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function')
+  );
 }
 
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error: string;
-}
-
-interface SpeechRecognitionInstanceLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Impossibile convertire la registrazione audio.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function DynamicIslandWave({ state }: { state: 'listening' | 'thinking' | 'speaking' | 'muted' }) {
@@ -155,8 +138,8 @@ const BRIEFING_STEPS = [
   {
     num: '2',
     icon: Mic,
-    title: 'Tieni premuto per parlare al Capo Cantiere',
-    detail: 'Come un vocale WhatsApp: zero rumori di fondo e invio istantaneo al rilascio.',
+    title: 'Tocca per parlare al Capo Cantiere',
+    detail: 'Un tocco registra l’audio nativo iPhone, il secondo invia voce e fotogramma HD.',
   },
   {
     num: '3',
@@ -183,13 +166,14 @@ export function ProScanLiveModal({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [staticPhoto, setStaticPhoto] = useState<{ dataUrl: string; base64: string } | null>(null);
 
-  // Walkie-talkie (WhatsApp-style Push-to-Talk) state — zero auto-restarting mic loop
-  const [isRecordingPtt, setIsRecordingPtt] = useState(false);
+  // Native MediaRecorder single-tap voice recording (audio/mp4 on iOS Safari, audio/webm on Chromium)
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isAudioReplyOn, setIsAudioReplyOn] = useState(true);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
-  const [liveTranscript, setLiveTranscript] = useState('');
+  const [lastUserTranscript, setLastUserTranscript] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
-  const [speechSupported, setSpeechSupported] = useState<boolean>(true);
+  const [audioSupported, setAudioSupported] = useState<boolean>(true);
   const [showTextBar, setShowTextBar] = useState(false);
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -200,9 +184,12 @@ export function ProScanLiveModal({
   const [lastAiReply, setLastAiReply] = useState<string>(PRO_SCAN_GREETING_IT);
   const [detectedElementName, setDetectedElementName] = useState<string>('');
   const [lowVisibilityWarning, setLowVisibilityWarning] = useState<string | null>(null);
-  const [pendingTapMarker, setPendingTapMarker] = useState<{ xPct: number; yPct: number } | null>(
-    null,
-  );
+  const [pendingTapMarker, setPendingTapMarker] = useState<{
+    id: number;
+    xPct: number;
+    yPct: number;
+    label: string;
+  } | null>(null);
   const [followUpQuestions, setFollowUpQuestions] = useState<TechnicalFollowUpQuestion[]>([]);
   const [transcriptHistory, setTranscriptHistory] = useState<string[]>([]);
   const [arBoxes, setArBoxes] = useState<ArHighlightBox[]>([]);
@@ -219,12 +206,14 @@ export function ProScanLiveModal({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
-  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
-  const pttStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pttActiveRef = useRef(false);
-  const pttSentRef = useRef(false);
-  const pttFinalRef = useRef('');
-  const pttInterimRef = useRef('');
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recorderMimeRef = useRef<string>('audio/mp4');
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingDiscardRef = useRef(false);
+  const requestSeqRef = useRef(0);
+
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const isOpenRef = useRef(false);
   const phaseRef = useRef<'briefing' | 'call'>('briefing');
@@ -239,6 +228,9 @@ export function ProScanLiveModal({
         mode?: 'voice_step' | 'inspect_tap';
         tapPoint?: { xPct: number; yPct: number };
         photoOverride?: { dataUrl: string; base64: string };
+        audioBase64?: string;
+        audioMimeType?: string;
+        requestId?: number;
       },
     ) => Promise<void>) | null
   >(null);
@@ -281,9 +273,9 @@ export function ProScanLiveModal({
   }, []);
 
   const clearTimers = useCallback(() => {
-    if (pttStopTimerRef.current) {
-      clearTimeout(pttStopTimerRef.current);
-      pttStopTimerRef.current = null;
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
     }
   }, []);
 
@@ -297,28 +289,30 @@ export function ProScanLiveModal({
     }
   }, []);
 
-  const abortPttRecognition = useCallback(() => {
-    if (pttStopTimerRef.current) {
-      clearTimeout(pttStopTimerRef.current);
-      pttStopTimerRef.current = null;
+  const stopAudioTracks = useCallback(() => {
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((track) => track.stop());
+      audioStreamRef.current = null;
     }
-    pttActiveRef.current = false;
-    pttSentRef.current = true;
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    if (rec) {
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
+  }, []);
+
+  const abortAudioRecording = useCallback(() => {
+    clearTimers();
+    recordingDiscardRef.current = true;
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
       try {
-        rec.abort();
+        rec.stop();
       } catch {
-        // Ignore already-stopped recognition
+        // Ignore already-stopped MediaRecorder
       }
     }
-    setIsRecordingPtt(false);
-    setLiveTranscript('');
-  }, []);
+    audioChunksRef.current = [];
+    stopAudioTracks();
+    setIsRecordingAudio(false);
+    setRecordingSeconds(0);
+  }, [clearTimers, stopAudioTracks]);
 
   // Natural Italian TTS: always cancels prior queued audio first so replies never overlap.
   const speakItalian = useCallback((text: string, forceAudio = false) => {
@@ -381,8 +375,8 @@ export function ProScanLiveModal({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
         },
         audio: false,
       });
@@ -410,7 +404,7 @@ export function ProScanLiveModal({
     }
   }, [stopCameraStream]);
 
-  // Compresses live <video> or static photo to lightweight JPEG (max 720px, quality 0.7)
+  // Compresses live <video> or static photo to high-definition JPEG (max 1280px, quality 0.88)
   const captureCompressedFrame = useCallback(
     async (
       tapPoint?: { xPct: number; yPct: number },
@@ -509,12 +503,16 @@ export function ProScanLiveModal({
         mode?: 'voice_step' | 'inspect_tap';
         tapPoint?: { xPct: number; yPct: number };
         photoOverride?: { dataUrl: string; base64: string };
+        audioBase64?: string;
+        audioMimeType?: string;
+        requestId?: number;
       },
     ) => {
       const scanMode = opts?.mode ?? 'voice_step';
       const clean = spokenText.trim();
+      const hasAudio = Boolean(opts?.audioBase64);
+      const seq = opts?.requestId ?? ++requestSeqRef.current;
 
-      abortPttRecognition();
       setIsProcessing(true);
       isProcessingRef.current = true;
       setErrorNotice(null);
@@ -522,9 +520,13 @@ export function ProScanLiveModal({
 
       try {
         const frame = await captureCompressedFrame(opts?.tapPoint, opts?.photoOverride);
+        if (seq !== requestSeqRef.current) return;
 
-        if (!frame && !clean) {
+        if (!frame && !clean && !hasAudio) {
           setErrorNotice('Nessun fotogramma disponibile: inquadra la zona o scatta una foto reale.');
+          setPendingTapMarker(null);
+          isProcessingRef.current = false;
+          setIsProcessing(false);
           return;
         }
 
@@ -533,6 +535,7 @@ export function ProScanLiveModal({
           setDetectedElementName('');
           setFollowUpQuestions([]);
           setLastAiReply(LOW_VISIBILITY_MESSAGE);
+          setPendingTapMarker(null);
           if (clean) setTranscriptHistory((prev) => [...prev, `Tu: ${clean}`]);
           isProcessingRef.current = false;
           setIsProcessing(false);
@@ -547,7 +550,10 @@ export function ProScanLiveModal({
           ]);
         }
         if (clean) {
+          setLastUserTranscript(clean);
           setTranscriptHistory((prev) => [...prev, `Tu: ${clean}`]);
+        } else if (hasAudio) {
+          setLastUserTranscript('Trascrizione vocale in corso...');
         }
 
         const stepRes = await runProScanStep({
@@ -560,35 +566,59 @@ export function ProScanLiveModal({
           ricaricoPercentuale: markupPct,
           imageBase64: frame?.base64 || '',
           imageMimeType: 'image/jpeg',
+          audioBase64: opts?.audioBase64,
+          audioMimeType: opts?.audioMimeType,
           existingItemNames: receiptItems.map((i) => i.nome),
           conversationHistory: transcriptHistory.slice(-6),
         });
 
-        if (stepRes.visibilityStatus && stepRes.visibilityStatus !== 'clear') {
-          setLowVisibilityWarning(LOW_VISIBILITY_MESSAGE);
+        // Ignore stale responses if the user already tapped a newer point or sent another turn
+        if (seq !== requestSeqRef.current) return;
+
+        const transcribed = stepRes.transcribedUserText?.trim();
+        if (transcribed) {
+          setLastUserTranscript(transcribed);
+          setTranscriptHistory((prev) => [...prev, `Tu: ${transcribed}`]);
+        } else if (hasAudio) {
+          setLastUserTranscript('');
+        }
+
+        if (stepRes.visibilityStatus === 'dark' || stepRes.visibilityStatus === 'covered') {
+          const darkMsg = "L'inquadratura è completamente buia, illumina meglio la zona.";
+          setLowVisibilityWarning(darkMsg);
           setDetectedElementName('');
           setFollowUpQuestions([]);
-          setLastAiReply(LOW_VISIBILITY_MESSAGE);
+          setLastAiReply(darkMsg);
+          setPendingTapMarker(null);
           isProcessingRef.current = false;
           setIsProcessing(false);
-          speakItalian(LOW_VISIBILITY_MESSAGE);
+          speakItalian(darkMsg);
           return;
         }
 
-        if (stepRes.detectedElement?.trim()) {
-          setDetectedElementName(stepRes.detectedElement.trim());
+        const detected = stepRes.detectedElement?.trim() || '';
+        if (detected) {
+          setDetectedElementName(detected);
         }
 
         if (stepRes.arBox) {
           const aiBox: ArHighlightBox = {
             ...stepRes.arBox,
-            label:
-              stepRes.arBox.label?.trim() ||
-              (stepRes.detectedElement ? `Rilevato: ${stepRes.detectedElement}` : 'Elemento rilevato'),
+            label: stepRes.arBox.label?.trim() || (detected ? `Rilevato: ${detected}` : 'Elemento rilevato'),
             id: `ai-${Date.now()}`,
             tone: 'emerald',
           };
           setArBoxes((prev) => [...prev.slice(-2), aiBox]);
+          setPendingTapMarker(null);
+        } else if (opts?.tapPoint && detected) {
+          setPendingTapMarker({
+            id: seq,
+            xPct: opts.tapPoint.xPct,
+            yPct: opts.tapPoint.yPct,
+            label: detected,
+          });
+        } else {
+          setPendingTapMarker(null);
         }
 
         if (Array.isArray(stepRes.followUpQuestions) && stepRes.followUpQuestions.length > 0) {
@@ -616,19 +646,19 @@ export function ProScanLiveModal({
 
         isProcessingRef.current = false;
         setIsProcessing(false);
-        setPendingTapMarker(null);
         speakItalian(replyText);
       } catch (err) {
+        if (seq !== requestSeqRef.current) return;
         const msg = err instanceof Error ? err.message : 'Errore di comunicazione con Gemini.';
         setErrorNotice(msg);
         setLastAiReply(msg);
+        if (hasAudio) setLastUserTranscript('');
         isProcessingRef.current = false;
         setIsProcessing(false);
         setPendingTapMarker(null);
       }
     },
     [
-      abortPttRecognition,
       captureCompressedFrame,
       categoria,
       hourlyRate,
@@ -644,170 +674,176 @@ export function ProScanLiveModal({
     sendTurnRef.current = sendTurnToDirector;
   }, [sendTurnToDirector]);
 
-  // Sends the captured PTT voice transcript + current frame exactly once upon release
-  const flushPttMessage = useCallback(() => {
-    if (pttSentRef.current) return;
-    pttSentRef.current = true;
-    if (pttStopTimerRef.current) {
-      clearTimeout(pttStopTimerRef.current);
-      pttStopTimerRef.current = null;
-    }
+  // 1st tap: starts native MediaRecorder (audio/mp4 on iOS Safari, audio/webm on Chromium)
+  const startAudioRecording = useCallback(async () => {
+    if (!isOpenRef.current || phaseRef.current !== 'call') return;
 
-    const spoken = combinePttTranscript(pttFinalRef.current, pttInterimRef.current);
-    pttFinalRef.current = '';
-    pttInterimRef.current = '';
-    recognitionRef.current = null;
-    setIsRecordingPtt(false);
-    setLiveTranscript('');
-
-    if (!spoken) {
-      setMicError('Nessuna voce rilevata. Tieni premuto e parla vicino al microfono.');
-      return;
-    }
-
-    setMicError(null);
-    void sendTurnRef.current?.(spoken, { mode: 'voice_step' });
-  }, []);
-
-  // WhatsApp-style hold-to-talk start (NO auto-restart loops)
-  const startPttHold = useCallback(() => {
-    if (
-      !isOpenRef.current ||
-      phaseRef.current !== 'call' ||
-      isProcessingRef.current ||
-      pttActiveRef.current
-    ) {
-      return;
-    }
-
-    // Immediately stop any AI audio when the artisan presses to talk
+    // Immediately silence any playing AI voice before opening the microphone
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     isAiSpeakingRef.current = false;
     setIsAiSpeaking(false);
 
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setSpeechSupported(false);
+    if (!hasMediaRecorderSupport()) {
+      setAudioSupported(false);
       setShowTextBar(true);
-      setMicError('Dettatura vocale non supportata qui. Usa le risposte rapide o la tastiera.');
+      setMicError('Registrazione audio non supportata qui. Usa le risposte rapide o la tastiera.');
       return;
     }
 
-    abortPttRecognition();
+    abortAudioRecording();
     setMicError(null);
-    pttActiveRef.current = true;
-    pttSentRef.current = false;
-    pttFinalRef.current = '';
-    pttInterimRef.current = '';
-    setLiveTranscript('');
+    recordingDiscardRef.current = false;
+    audioChunksRef.current = [];
 
     try {
-      const rec = new Ctor();
-      rec.lang = 'it-IT';
-      rec.continuous = true;
-      rec.interimResults = true;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!isOpenRef.current || phaseRef.current !== 'call') {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
 
-      rec.onresult = (event) => {
-        let interim = '';
-        let committed = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const item = event.results[i];
-          const text = item[0]?.transcript || '';
-          if (item.isFinal) {
-            committed += ` ${text}`;
-          } else {
-            interim += ` ${text}`;
-          }
-        }
-        if (committed.trim()) {
-          pttFinalRef.current = `${pttFinalRef.current} ${committed}`.trim();
-        }
-        pttInterimRef.current = interim.trim();
-        setLiveTranscript(combinePttTranscript(pttFinalRef.current, pttInterimRef.current));
-      };
+      audioStreamRef.current = stream;
+      const chosenMime = pickSupportedRecorderMimeType(
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? (mime) => MediaRecorder.isTypeSupported(mime)
+          : undefined,
+      );
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
 
-      rec.onerror = (event) => {
-        if (isFatalSpeechError(event.error)) {
-          pttActiveRef.current = false;
-          pttSentRef.current = true;
-          recognitionRef.current = null;
-          setIsRecordingPtt(false);
-          setLiveTranscript('');
-          setShowTextBar(true);
-          setMicError(
-            `Microfono bloccato (${event.error}). Usa le risposte rapide o la tastiera.`,
-          );
+      const effectiveMime = normalizeAudioMimeType(recorder.mimeType || chosenMime || 'audio/mp4');
+      recorderMimeRef.current = effectiveMime;
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
         }
       };
 
-      rec.onend = () => {
-        // Never auto-restart! If the user already lifted their finger, send immediately.
-        if (!pttActiveRef.current) {
-          flushPttMessage();
-        } else {
-          // Safari ended early during hold: wait until user releases to send what was captured.
-          setIsRecordingPtt(false);
-        }
+      recorder.onerror = () => {
+        clearTimers();
+        stopAudioTracks();
+        mediaRecorderRef.current = null;
+        audioChunksRef.current = [];
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+        setShowTextBar(true);
+        setMicError('Errore durante la registrazione audio. Riprova o usa la tastiera.');
       };
 
-      recognitionRef.current = rec;
-      rec.start();
-      setIsRecordingPtt(true);
+      recorder.onstop = () => {
+        const shouldDiscard = recordingDiscardRef.current;
+        const mime = normalizeAudioMimeType(recorder.mimeType || recorderMimeRef.current);
+        const chunks = audioChunksRef.current.slice();
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        stopAudioTracks();
+        clearTimers();
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+
+        if (shouldDiscard) return;
+        const audioBlob = new Blob(chunks, { type: mime });
+        if (audioBlob.size < 256) {
+          setMicError('Audio troppo breve. Tocca per parlare e pronuncia la tua richiesta.');
+          return;
+        }
+
+        void readBlobAsDataUrl(audioBlob)
+          .then((dataUrl) => {
+            const cleaned = stripAudioDataUrlPrefix(dataUrl, mime);
+            if (!cleaned.base64) {
+              setMicError('Registrazione audio vuota. Riprova.');
+              return;
+            }
+            setMicError(null);
+            void sendTurnRef.current?.('', {
+              mode: 'voice_step',
+              audioBase64: cleaned.base64,
+              audioMimeType: cleaned.mimeType,
+            });
+          })
+          .catch((err) => {
+            setMicError(err instanceof Error ? err.message : 'Errore lettura audio.');
+          });
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+      setRecordingSeconds(0);
+      clearTimers();
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
     } catch (err) {
-      pttActiveRef.current = false;
-      pttSentRef.current = true;
-      setIsRecordingPtt(false);
-      setMicError(err instanceof Error ? err.message : 'Microfono non avviabile.');
+      stopAudioTracks();
+      clearTimers();
+      setIsRecordingAudio(false);
+      setRecordingSeconds(0);
+      setShowTextBar(true);
+      const errName = (err as { name?: string })?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setMicError('Permesso microfono negato su Safari. Concedilo nelle impostazioni oppure usa la tastiera.');
+      } else {
+        setMicError(err instanceof Error ? err.message : 'Impossibile avviare il microfono.');
+      }
     }
-  }, [abortPttRecognition, flushPttMessage]);
+  }, [abortAudioRecording, clearTimers, stopAudioTracks]);
 
-  // WhatsApp-style hold-to-talk release: stops recording and dispatches immediately
-  const finishPttHold = useCallback(() => {
-    if (!pttActiveRef.current) return;
-    pttActiveRef.current = false;
-    setIsRecordingPtt(false);
-
-    const rec = recognitionRef.current;
-    if (rec) {
+  // 2nd tap: stops MediaRecorder and releases iOS mic immediately so onstop dispatches audio + HD frame
+  const stopAndSendAudioRecording = useCallback(() => {
+    clearTimers();
+    recordingDiscardRef.current = false;
+    setIsRecordingAudio(false);
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
       try {
         rec.stop();
       } catch {
-        flushPttMessage();
-        return;
+        stopAudioTracks();
+        mediaRecorderRef.current = null;
+        setMicError('Errore arresto registrazione.');
       }
-      if (pttStopTimerRef.current) clearTimeout(pttStopTimerRef.current);
-      // Short grace period so iOS Safari delivers the final onresult before sending once
-      pttStopTimerRef.current = setTimeout(() => {
-        flushPttMessage();
-      }, 320);
     } else {
-      flushPttMessage();
+      stopAudioTracks();
+      mediaRecorderRef.current = null;
     }
-  }, [flushPttMessage]);
+  }, [clearTimers, stopAudioTracks]);
+
+  const handleToggleAudioRecording = useCallback(() => {
+    if (isRecordingAudio) {
+      stopAndSendAudioRecording();
+    } else {
+      void startAudioRecording();
+    }
+  }, [isRecordingAudio, startAudioRecording, stopAndSendAudioRecording]);
 
   // Reset state cleanly on open -> ALWAYS show Briefing screen first (no auto hardware lock on iOS)
   useEffect(() => {
     if (!isOpen) {
       clearTimers();
       stopCameraStream();
-      abortPttRecognition();
+      abortAudioRecording();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
       return;
     }
 
-    const hasSpeech = Boolean(getSpeechRecognitionCtor());
+    const canRecord = hasMediaRecorderSupport();
     setPhase('briefing');
     phaseRef.current = 'briefing';
     setCameraStatus('idle');
     setCameraError(null);
     setStaticPhoto(null);
-    setSpeechSupported(hasSpeech);
-    setShowTextBar(!hasSpeech);
-    setIsRecordingPtt(false);
+    setAudioSupported(canRecord);
+    setShowTextBar(!canRecord);
+    setIsRecordingAudio(false);
+    setRecordingSeconds(0);
     setIsAiSpeaking(false);
     isAiSpeakingRef.current = false;
 
@@ -825,25 +861,25 @@ export function ProScanLiveModal({
     setDetectedElementName('');
     setLowVisibilityWarning(null);
     setPendingTapMarker(null);
-    setFollowUpQuestions([]);
     setCommandInput('');
-    setLiveTranscript('');
+    setLastUserTranscript('');
+    setFollowUpQuestions([]);
     setLastAiReply(PRO_SCAN_GREETING_IT);
 
     return () => {
       clearTimers();
       stopCameraStream();
-      abortPttRecognition();
+      abortAudioRecording();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
       setIsAiSpeaking(false);
     };
-  }, [abortPttRecognition, clearTimers, isOpen, stopCameraStream]);
+  }, [abortAudioRecording, clearTimers, isOpen, stopCameraStream]);
 
   // EXPLICIT iOS SAFARI USER GESTURE HANDLER:
-  // 1. Initialize getUserMedia video-only rear camera (playsInline + autoPlay)
-  // 2. Unlock speechSynthesis synchronously inside click event with greeting (no auto mic loop!)
+  // 1. Initialize getUserMedia video-only rear camera in HD (1920x1080)
+  // 2. Unlock speechSynthesis synchronously inside click event with greeting
   const handleUnlockAndStartCall = () => {
     setPhase('call');
     phaseRef.current = 'call';
@@ -851,9 +887,9 @@ export function ProScanLiveModal({
     setMicError(null);
     setLastAiReply(PRO_SCAN_GREETING_IT);
 
-    const hasSpeech = Boolean(getSpeechRecognitionCtor());
-    setSpeechSupported(hasSpeech);
-    setShowTextBar(!hasSpeech);
+    const canRecord = hasMediaRecorderSupport();
+    setAudioSupported(canRecord);
+    setShowTextBar(!canRecord);
 
     void startLiveCamera();
 
@@ -900,16 +936,20 @@ export function ProScanLiveModal({
       const prepared = await preparePhotoFromFile(fileList[0]);
       stopCameraStream();
       const photoObj = { dataUrl: prepared.previewUrl, base64: prepared.dataBase64 };
-      setStaticPhoto(photoObj);
-      setCameraStatus('photo');
-      setCameraError(null);
-      setArBoxes([]);
-      setDetectedElementName('');
-      setPendingTapMarker({ xPct: 50, yPct: 50 });
+      const seq = ++requestSeqRef.current;
+      flushSync(() => {
+        setStaticPhoto(photoObj);
+        setCameraStatus('photo');
+        setCameraError(null);
+        setArBoxes([]);
+        setDetectedElementName('');
+        setPendingTapMarker({ id: seq, xPct: 50, yPct: 50, label: 'Analisi...' });
+      });
       void sendTurnToDirector('', {
         mode: 'inspect_tap',
         tapPoint: { xPct: 50, yPct: 50 },
         photoOverride: photoObj,
+        requestId: seq,
       });
     } catch (err) {
       setErrorNotice(
@@ -918,36 +958,44 @@ export function ProScanLiveModal({
     }
   };
 
+  // 0ms delay tap inspection: paints pulsing marker + "Analisi..." synchronously on pointerdown
   const handleViewportTap = (e: React.PointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-hud-overlay="true"]')) return;
-    if (phase !== 'call' || isProcessing || (cameraStatus !== 'live' && cameraStatus !== 'photo')) {
+    if (phase !== 'call' || (cameraStatus !== 'live' && cameraStatus !== 'photo')) {
       return;
     }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const xPct = Math.min(92, Math.max(8, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
     const yPct = Math.min(82, Math.max(12, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+    const seq = ++requestSeqRef.current;
 
-    setPendingTapMarker({ xPct, yPct });
-    setLastAiReply('Analizzo il punto inquadrato...');
+    flushSync(() => {
+      setPendingTapMarker({ id: seq, xPct, yPct, label: 'Analisi...' });
+      setErrorNotice(null);
+      setLowVisibilityWarning(null);
+      setLastAiReply('Analisi...');
+    });
+
     void sendTurnToDirector('', {
       mode: 'inspect_tap',
       tapPoint: { xPct, yPct },
+      requestId: seq,
     });
   };
 
   const handleSubmitCommand = (e: React.FormEvent) => {
     e.preventDefault();
     const cmd = commandInput.trim();
-    if (!cmd || isProcessing || isFinalizing) return;
+    if (!cmd || isFinalizing) return;
     setCommandInput('');
     void sendTurnToDirector(cmd, { mode: 'voice_step' });
   };
 
   const handleFinishCall = async () => {
     if (isFinalizing) return;
-    abortPttRecognition();
+    abortAudioRecording();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -993,22 +1041,22 @@ export function ProScanLiveModal({
 
   if (!isOpen) return null;
 
-  const voiceState: 'listening' | 'thinking' | 'speaking' | 'muted' = isProcessing
-    ? 'thinking'
-    : isAiSpeaking
-      ? 'speaking'
-      : isRecordingPtt
-        ? 'listening'
+  const voiceState: 'listening' | 'thinking' | 'speaking' | 'muted' = isRecordingAudio
+    ? 'listening'
+    : isProcessing
+      ? 'thinking'
+      : isAiSpeaking
+        ? 'speaking'
         : 'muted';
 
   const voiceLabel =
-    voiceState === 'thinking'
-      ? 'Analisi'
-      : voiceState === 'speaking'
-        ? 'In risposta'
-        : voiceState === 'listening'
-          ? 'Registrazione'
-          : !speechSupported
+    voiceState === 'listening'
+      ? `REC ${formatRecordingTimer(recordingSeconds)}`
+      : voiceState === 'thinking'
+        ? 'Analisi'
+        : voiceState === 'speaking'
+          ? 'In risposta'
+          : !audioSupported
             ? 'Usa tastiera'
             : 'Pronto';
 
@@ -1137,7 +1185,7 @@ export function ProScanLiveModal({
           </div>
 
           <p className="mx-auto max-w-lg text-center text-[11px] text-zinc-500">
-            Audio e video non vengono registrati: inviamo solo singoli fotogrammi compressi (max 720px) per la stima tecnica.
+            Inviamo solo singoli fotogrammi HD (max 1280px) e i messaggi vocali registrati esplicitamente per la stima tecnica.
           </p>
         </div>
       )}
@@ -1239,13 +1287,20 @@ export function ProScanLiveModal({
 
                 {pendingTapMarker && (
                   <div
+                    key={pendingTapMarker.id}
                     data-testid="tap-inspect-marker"
                     className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
                     style={{ left: `${pendingTapMarker.xPct}%`, top: `${pendingTapMarker.yPct}%` }}
                   >
                     <span className="absolute inset-0 flex h-12 w-12 animate-ping items-center justify-center rounded-full border border-amber-400/70 bg-amber-500/15" />
-                    <span className="relative flex h-12 w-12 items-center justify-center rounded-full border border-amber-400 bg-zinc-950/60 backdrop-blur-sm">
+                    <span className="relative flex h-12 w-12 items-center justify-center rounded-full border-2 border-amber-400 bg-zinc-950/60 backdrop-blur-sm">
                       <Crosshair className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                    </span>
+                    <span
+                      data-testid="tap-inspect-label"
+                      className="absolute left-1/2 top-14 -translate-x-1/2 whitespace-nowrap rounded-md border border-amber-400/60 bg-zinc-950/90 px-2 py-0.5 text-[11px] font-semibold text-amber-300 shadow-sm backdrop-blur-md"
+                    >
+                      {pendingTapMarker.label}
                     </span>
                   </div>
                 )}
@@ -1348,9 +1403,12 @@ export function ProScanLiveModal({
                 data-hud-overlay="true"
                 className="pointer-events-auto animate-pro-view-in mx-auto mb-2 w-full max-w-xl space-y-2 px-3"
               >
-                {liveTranscript && (
-                  <div className="rounded-xl border border-amber-500/45 bg-zinc-950/90 px-3.5 py-2 text-xs text-amber-200 backdrop-blur-xl">
-                    “{liveTranscript}”
+                {lastUserTranscript && (
+                  <div
+                    data-testid="pro-scan-user-transcript"
+                    className="rounded-xl border border-amber-500/45 bg-zinc-950/90 px-3.5 py-2 text-xs text-amber-200 backdrop-blur-xl"
+                  >
+                    “{lastUserTranscript}”
                   </div>
                 )}
 
@@ -1537,55 +1595,41 @@ export function ProScanLiveModal({
                 ))}
               </div>
 
-              {/* Full-width WhatsApp-Style Hold-to-Talk + Keyboard Toggle */}
+              {/* Full-width Single-Tap Native Audio Recorder (audio/mp4 iOS Safari + audio/webm Chromium) */}
               <div className="flex items-center gap-2 px-3.5 pb-2 sm:px-5">
                 <button
                   type="button"
-                  data-testid="pro-scan-ptt-btn"
-                  disabled={isProcessing || isFinalizing}
-                  aria-label="Tieni premuto per parlare e inviare un messaggio vocale"
-                  aria-pressed={isRecordingPtt}
-                  onPointerDown={(e) => {
-                    if (e.pointerType === 'mouse' && e.button !== 0) return;
-                    e.preventDefault();
-                    try {
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                    } catch {
-                      // Ignore unsupported pointer capture
-                    }
-                    startPttHold();
-                  }}
-                  onPointerUp={() => finishPttHold()}
-                  onPointerCancel={() => finishPttHold()}
-                  onLostPointerCapture={() => finishPttHold()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onKeyDown={(e) => {
-                    if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
-                      e.preventDefault();
-                      startPttHold();
-                    }
-                  }}
-                  onKeyUp={(e) => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault();
-                      finishPttHold();
-                    }
-                  }}
-                  className={`no-callout touch-none inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-bold transition-transform duration-75 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap ${
-                    isRecordingPtt
-                      ? 'bg-emerald-500 text-zinc-950 ring-2 ring-emerald-300/70'
+                  data-testid="pro-scan-audio-toggle-btn"
+                  disabled={isFinalizing}
+                  aria-label={isRecordingAudio ? 'Invia messaggio vocale registrato' : 'Tocca per parlare e registrare la voce'}
+                  aria-pressed={isRecordingAudio}
+                  onClick={handleToggleAudioRecording}
+                  className={`no-callout inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-bold transition-transform duration-75 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap ${
+                    isRecordingAudio
+                      ? 'bg-red-600 text-white ring-2 ring-red-400/70'
                       : 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                   }`}
                 >
-                  {isRecordingPtt ? (
+                  {isRecordingAudio ? (
                     <>
-                      <MicOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Rilascia per inviare</span>
+                      <span
+                        data-testid="recording-pulse-dot"
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-white"
+                      />
+                      <span>INVIA VOCALE</span>
+                      <span
+                        data-testid="recording-timer"
+                        className="font-mono text-xs font-semibold tabular-nums text-red-100"
+                      >
+                        {formatRecordingTimer(recordingSeconds)}
+                      </span>
+                      <Square className="h-3.5 w-3.5 shrink-0 fill-current" aria-hidden="true" />
                     </>
                   ) : (
                     <>
                       <Mic className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-                      <span>TIENI PREMUTO PER PARLARE (Vocale)</span>
+                      <span>TOCCA PER PARLARE</span>
                     </>
                   )}
                 </button>
@@ -1624,7 +1668,7 @@ export function ProScanLiveModal({
                     </div>
                     {receiptItems.length === 0 ? (
                       <p className="mt-1.5 text-xs text-zinc-400">
-                        Nessuna voce ancora inserita. Tieni premuto per parlare o usa le risposte rapide.
+                        Nessuna voce ancora inserita. Tocca per parlare o usa le risposte rapide.
                       </p>
                     ) : (
                       <div className="mt-2.5 divide-y divide-white/5 text-xs">

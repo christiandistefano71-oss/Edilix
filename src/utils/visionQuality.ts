@@ -84,7 +84,7 @@ export function assessFrameQuality(
   }
   const sharpnessScore = diffCount > 0 ? diffSum / diffCount : 0;
 
-  if (avgLuminance < 22) {
+  if (avgLuminance < 10) {
     return {
       isUsable: false,
       reason: 'too_dark',
@@ -95,21 +95,10 @@ export function assessFrameQuality(
     };
   }
 
-  if (contrastStdDev < 7) {
+  if (contrastStdDev < 4) {
     return {
       isUsable: false,
       reason: 'covered_or_blank',
-      avgLuminance: Math.round(avgLuminance * 10) / 10,
-      contrastStdDev: Math.round(contrastStdDev * 10) / 10,
-      sharpnessScore: Math.round(sharpnessScore * 100) / 100,
-      message: LOW_VISIBILITY_MESSAGE,
-    };
-  }
-
-  if (sharpnessScore < 1.35 && contrastStdDev < 18) {
-    return {
-      isUsable: false,
-      reason: 'too_blurry',
       avgLuminance: Math.round(avgLuminance * 10) / 10,
       contrastStdDev: Math.round(contrastStdDev * 10) / 10,
       sharpnessScore: Math.round(sharpnessScore * 100) / 100,

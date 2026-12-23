@@ -30,11 +30,25 @@ function stripBase64(raw: string, fallbackMime = 'image/jpeg') {
   };
 }
 
+function stripAudioBase64(raw: string, fallbackMime = 'audio/mp4') {
+  const t = (raw || '').trim();
+  const norm = (m: string) => {
+    const base = m.split(';')[0].trim().toLowerCase();
+    if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'video/mp4') return 'audio/mp4';
+    if (base === 'video/webm') return 'audio/webm';
+    return base.startsWith('audio/') ? base : 'audio/mp4';
+  };
+  const m = /^data:([a-zA-Z0-9.+/-]+)(?:;[^,]*)?;base64,(.+)$/s.exec(t);
+  if (m) return { mimeType: norm(m[1]), base64: m[2].replace(/\s+/g, '') };
+  return { mimeType: norm(fallbackMime), base64: t.replace(/\s+/g, '') };
+}
+
 const SCHEMA = {
   type: 'object',
   properties: {
     visibilityStatus: { type: 'string' },
     detectedElement: { type: 'string' },
+    transcribedUserText: { type: 'string' },
     spokenReply: { type: 'string' },
     arBox: {
       type: 'object',
@@ -121,46 +135,49 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       typeof body.imageBase64 === 'string' ? body.imageBase64 : '',
       typeof body.imageMimeType === 'string' ? body.imageMimeType : 'image/jpeg',
     );
+    const cleanedAudio = stripAudioBase64(
+      typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+      typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mp4',
+    );
 
-    if (!transcript && !cleanedImg.base64) {
-      res.status(400).json({ error: 'Fornisci un fotogramma o una frase vocale.' });
+    if (!transcript && !cleanedImg.base64 && !cleanedAudio.base64) {
+      res.status(400).json({ error: 'Fornisci un fotogramma, un vocale o una frase.' });
       return;
     }
 
-    const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un maestro di cantiere italiano con 30 anni di esperienza (normative UNI/CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², sanitari, piastrelle, rubinetteria, prese, intonaci, cartongesso).
-Stai conducendo una CHIAMATA VOCALE CONTINUA a mani libere con l'artigiano sul cantiere.
+    const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza (UNI/CEI 64-8, tubi 32/40/50/110 mm, miscelatori, sifoni, quadri elettrici, prese, pareti, infissi, crepe).
 
 REGOLE FERREE:
-1. ZERO INVENZIONI: osserva con attenzione SOLO ciò che è realmente inquadrato nel fotogramma del bagno/stanza (es. sanitari, WC a terra/sospeso, piastrelle, rubinetteria, sifone, prese, tubi).
-2. SE BUIO, MOSSO, COPERTO O POCO CHIARO:
-   - visibilityStatus: "dark" | "blurry" | "covered" | "unclear"
-   - detectedElement: ""
-   - spokenReply: "Non vedo bene l'inquadratura, avvicina la fotocamera o fai luce."
-   - addedItems: []
-   - followUpQuestions: []
-   - readyToQuote: false
-   - ometti arBox.
-3. STILE DA CAPO CANTIERE AL TELEFONO (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
-   - Parla in modo diretto, tecnico e autorevole in italiano, perfetto per sintesi vocale.
-   - Esempio: "Vedo un sifone in ottone ossidato con perdita sul raccordo. Sostituiamo tutto con un kit PVC da 40 mm?"
-   - Zero elenchi puntati, zero asterischi.
-4. VOCI REALI (${fornitore}): aggiungi in "addedItems" SOLO prodotti reali appena confermati o chiaramente necessari (prezzi netti medi italiani IVA esclusa). Se mancano misure/scelte, lascia "addedItems": [] e fai 1 domanda tecnica precisa.`;
+1. IDENTIFICA SUBITO I COMPONENTI (anche a 1-2 m di distanza e con normale luce interna): usa "visibilityStatus": "clear" in ogni caso in cui si distinguono oggetti, pareti, rubinetti, sifoni, quadri, prese, infissi o crepe.
+2. Dì "illumina meglio" ("visibilityStatus": "dark") SOLO SE il fotogramma è completamente nero, buio pesto o coperto. Negli altri casi identifica subito l'oggetto e proponi domande tecniche mirate!
+3. Se è allegato un audio vocale, ascoltalo in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi direttamente alla richiesta.
+4. Massimo 2 frasi brevi, dirette e autorevoli in italiano (ideale per speechSynthesis). Zero elenchi o asterischi.
+5. Aggiungi in "addedItems" SOLO prodotti reali (${fornitore}, prezzi netti medi italiani IVA esclusa) appena concordati o chiaramente necessari.`;
 
-    const input: Array<{ type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }> = [];
+    const input: Array<
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'audio'; mime_type: string; data: string }
+      | { type: 'text'; text: string }
+    > = [];
     if (cleanedImg.base64) {
       input.push({ type: 'image', mime_type: cleanedImg.mimeType, data: cleanedImg.base64 });
+    }
+    if (cleanedAudio.base64) {
+      input.push({ type: 'audio', mime_type: cleanedAudio.mimeType, data: cleanedAudio.base64 });
     }
     input.push({
       type: 'text',
       text: [
-        `Modalità: ${scanMode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO' : 'CHIAMATA VOCALE CONTINUA'}.`,
+        `Modalità: ${scanMode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
         tapPoint ? `Coordinate toccate: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%.` : '',
         `Settore: ${categoria}. Fornitore: ${fornitore}. Tariffa: €${tariffa}/h.`,
         existingItemNames.length > 0 ? `Voci già in preventivo: ${existingItemNames.join(', ')}` : 'Preventivo live vuoto.',
         conversationHistory.length > 0 ? `Ultime battute:\n- ${conversationHistory.join('\n- ')}` : '',
-        transcript
-          ? `L'artigiano ha detto: "${transcript}"`
-          : 'Descrivi in 2 frasi ciò che vedi realmente nell’inquadratura e fai la domanda tecnica più utile.',
+        cleanedAudio.base64
+          ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
+          : transcript
+            ? `L'artigiano ha detto: "${transcript}"`
+            : 'Identifica subito l’oggetto visibile nel fotogramma HD e fai la domanda tecnica più utile.',
       ]
         .filter(Boolean)
         .join('\n'),
@@ -191,13 +208,13 @@ REGOLE FERREE:
     }
 
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (parsed.visibilityStatus && parsed.visibilityStatus !== 'clear') {
+    if (parsed.visibilityStatus === 'dark' || parsed.visibilityStatus === 'covered') {
       parsed.detectedElement = '';
       parsed.addedItems = [];
       delete parsed.arBox;
       parsed.followUpQuestions = [];
       parsed.readyToQuote = false;
-      parsed.spokenReply = "Non vedo bene l'inquadratura, avvicina la fotocamera o fai luce.";
+      parsed.spokenReply = "L'inquadratura è completamente buia, illumina meglio la zona.";
     }
 
     res.status(200).json(parsed);
