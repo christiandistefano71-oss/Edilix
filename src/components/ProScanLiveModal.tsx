@@ -9,7 +9,6 @@ import {
   Crosshair,
   ImagePlus,
   Keyboard,
-  ListChecks,
   Loader2,
   Mic,
   PhoneOff,
@@ -25,6 +24,7 @@ import type {
   ArHighlightBox,
   MaterialItem,
   PreferredSupplier,
+  ScanInterventionId,
   TechnicalFollowUpQuestion,
   TradeCategory,
 } from '../types';
@@ -52,6 +52,8 @@ import {
   stripDataUrlPrefix,
 } from '../utils/geminiPayload';
 import { runProScanStep } from '../utils/geminiClient';
+import { SCAN_INTERVENTION_PRESETS, getInterventionPreset } from '../utils/floorPlan';
+import { LaserScanOverlay } from './LaserScanOverlay';
 
 interface ProScanLiveModalProps {
   isOpen: boolean;
@@ -68,6 +70,7 @@ interface ProScanLiveModalProps {
     capturedFrames: Array<{ dataUrl: string; base64: string }>;
     transcriptSummary: string;
     arTags: string[];
+    tipoIntervento?: ScanInterventionId;
   }) => Promise<void> | void;
 }
 
@@ -128,27 +131,6 @@ function DynamicIslandWave({ state }: { state: 'listening' | 'thinking' | 'speak
   );
 }
 
-const BRIEFING_STEPS = [
-  {
-    num: '1',
-    icon: Camera,
-    title: 'Inquadra con calma la zona del lavoro',
-    detail: 'Bagno, impianto o parete, mantenendo il telefono a circa un metro.',
-  },
-  {
-    num: '2',
-    icon: Mic,
-    title: 'Tocca per parlare al Capo Cantiere',
-    detail: 'Un tocco registra l’audio nativo iPhone, il secondo invia voce e fotogramma HD.',
-  },
-  {
-    num: '3',
-    icon: ListChecks,
-    title: 'Preventivo aggiornato in automatico',
-    detail: 'Voci, materiali e stima oraria si sommano nel cassetto in basso.',
-  },
-];
-
 export function ProScanLiveModal({
   isOpen,
   categoria,
@@ -160,6 +142,10 @@ export function ProScanLiveModal({
 }: ProScanLiveModalProps) {
   // Phase: 'briefing' (pre-call guide waiting for explicit user click) -> 'call' (hardware unlocked)
   const [phase, setPhase] = useState<'briefing' | 'call'>('briefing');
+  const [selectedIntervention, setSelectedIntervention] =
+    useState<ScanInterventionId>('tinteggiatura');
+  const [guidedCapturedCount, setGuidedCapturedCount] = useState<number>(0);
+  const [isCapturingStep, setIsCapturingStep] = useState<boolean>(false);
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'starting' | 'live' | 'photo' | 'error'>(
     'idle',
   );
@@ -199,6 +185,8 @@ export function ProScanLiveModal({
   const [receiptItems, setReceiptItems] = useState<MaterialItem[]>([]);
   const [totalLaborHours, setTotalLaborHours] = useState<number>(0);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const lastOrientationAlphaRef = useRef<number | null>(null);
+  const lastAutoCaptureAtRef = useRef<number>(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -546,7 +534,7 @@ export function ProScanLiveModal({
         if (frame) {
           setCapturedFrames((prev) => [
             { dataUrl: frame.dataUrl, base64: frame.base64 },
-            ...prev.slice(0, 2),
+            ...prev.slice(0, 4),
           ]);
         }
         if (clean) {
@@ -837,6 +825,10 @@ export function ProScanLiveModal({
     const canRecord = hasMediaRecorderSupport();
     setPhase('briefing');
     phaseRef.current = 'briefing';
+    setGuidedCapturedCount(0);
+    setIsCapturingStep(false);
+    lastOrientationAlphaRef.current = null;
+    lastAutoCaptureAtRef.current = 0;
     setCameraStatus('idle');
     setCameraError(null);
     setStaticPhoto(null);
@@ -1000,9 +992,10 @@ export function ProScanLiveModal({
       window.speechSynthesis.cancel();
     }
     setErrorNotice(null);
+    const activePreset = getInterventionPreset(selectedIntervention);
     setIsFinalizing(true);
     try {
-      let framesToUse = capturedFrames.slice(0, 3);
+      let framesToUse = capturedFrames.slice(0, 5);
       if (framesToUse.length === 0 && (cameraStatus === 'live' || cameraStatus === 'photo')) {
         const snap = await captureCompressedFrame();
         if (snap && snap.isUsable) {
@@ -1011,13 +1004,14 @@ export function ProScanLiveModal({
       }
 
       await onCompleteCall({
-        titolo: detectedElementName || `Sopralluogo ${categoria}`,
-        categoria,
+        titolo: detectedElementName || activePreset.label,
+        categoria: activePreset.categoria || categoria,
         materiali: receiptItems,
         oreManodopera: totalLaborHours > 0 ? totalLaborHours : 0,
         capturedFrames: framesToUse,
         transcriptSummary: transcriptHistory.join('\n'),
         arTags: arBoxes.map((b) => b.label),
+        tipoIntervento: selectedIntervention,
       });
     } catch (err) {
       const msg =
@@ -1028,6 +1022,72 @@ export function ProScanLiveModal({
       setIsFinalizing(false);
     }
   };
+
+  const activePreset = useMemo(
+    () => getInterventionPreset(selectedIntervention),
+    [selectedIntervention],
+  );
+  const coveragePct = useMemo(
+    () => Math.min(100, guidedCapturedCount * 25),
+    [guidedCapturedCount],
+  );
+
+  const handleCaptureGuidedStep = useCallback(async () => {
+    if (isCapturingStep || (cameraStatus !== 'live' && cameraStatus !== 'photo')) return;
+    setIsCapturingStep(true);
+    try {
+      const frame = await captureCompressedFrame();
+      if (frame && frame.isUsable) {
+        setCapturedFrames((prev) => [
+          { dataUrl: frame.dataUrl, base64: frame.base64 },
+          ...prev.slice(0, 4),
+        ]);
+        const nextCount = Math.min(4, guidedCapturedCount + 1);
+        setGuidedCapturedCount(nextCount);
+        const stepInfo = activePreset.steps[Math.min(activePreset.steps.length - 1, guidedCapturedCount)];
+        setTranscriptHistory((prev) => [
+          ...prev,
+          `Scansione ${stepInfo.step}/4 (${stepInfo.shortLabel}) acquisita.`,
+        ]);
+        if (nextCount < 4) {
+          const nextStep = activePreset.steps[nextCount];
+          setLastAiReply(`Lato ${nextCount}/4 salvato. ${nextStep.instruction}.`);
+        } else {
+          setLastAiReply(
+            'Copertura stanza 100% completata! Premi Preventivo per generare la planimetria 2D quotata e la distinta materiali.',
+          );
+        }
+      } else if (frame && !frame.isUsable) {
+        setLowVisibilityWarning(LOW_VISIBILITY_MESSAGE);
+      }
+    } finally {
+      setIsCapturingStep(false);
+    }
+  }, [activePreset, cameraStatus, captureCompressedFrame, guidedCapturedCount, isCapturingStep]);
+
+  // Subtle automatic wall keyframe capture when rotating the phone >= 42° during live video
+  useEffect(() => {
+    if (!isOpen || phase !== 'call' || cameraStatus !== 'live' || guidedCapturedCount >= 4) {
+      return;
+    }
+    const onOrientation = (ev: DeviceOrientationEvent) => {
+      if (typeof ev.alpha !== 'number' || !Number.isFinite(ev.alpha)) return;
+      if (lastOrientationAlphaRef.current === null) {
+        lastOrientationAlphaRef.current = ev.alpha;
+        return;
+      }
+      const rawDiff = Math.abs(ev.alpha - lastOrientationAlphaRef.current);
+      const angleDiff = Math.min(rawDiff, 360 - rawDiff);
+      const now = Date.now();
+      if (angleDiff >= 42 && now - lastAutoCaptureAtRef.current > 2400) {
+        lastOrientationAlphaRef.current = ev.alpha;
+        lastAutoCaptureAtRef.current = now;
+        void handleCaptureGuidedStep();
+      }
+    };
+    window.addEventListener('deviceorientation', onOrientation);
+    return () => window.removeEventListener('deviceorientation', onOrientation);
+  }, [cameraStatus, guidedCapturedCount, handleCaptureGuidedStep, isOpen, phase]);
 
   const liveTotalMaterials = useMemo(() => {
     const net = receiptItems.reduce((acc, i) => acc + i.quantita * i.prezzoUnitario, 0);
@@ -1117,49 +1177,74 @@ export function ProScanLiveModal({
             </button>
           </div>
 
-          <div className="mx-auto my-auto w-full max-w-lg py-6">
-            <div className="space-y-2.5 text-left">
+          <div className="mx-auto my-auto w-full max-w-lg py-4">
+            <div className="space-y-2 text-left">
               <p className="text-xs font-semibold text-amber-400">
-                Briefing rapido prima di iniziare
+                Scansione Guidata LiDAR · 4 Passaggi
               </p>
-              <h1 className="font-display text-3xl font-bold tracking-tight text-zinc-50 text-balance sm:text-4xl">
-                Come funziona PRO SCAN LIVE
+              <h1 className="font-display text-2xl font-bold tracking-tight text-zinc-50 text-balance sm:text-3xl">
+                Che intervento devi rilevare?
               </h1>
-              <p className="text-sm leading-relaxed text-zinc-400">
-                Su iPhone Safari lo sblocco di fotocamera e audio avviene con un tocco esplicito per garantire zero blocchi.
+              <p className="text-xs leading-relaxed text-zinc-400 sm:text-sm">
+                Seleziona il tipo di lavoro: il radar ti guiderà lato per lato per generare la planimetria 2D quotata e la distinta materiali.
               </p>
             </div>
 
-            <ol className="mt-7 divide-y divide-white/10 rounded-2xl border border-white/10 bg-zinc-900/70 backdrop-blur-xl">
-              {BRIEFING_STEPS.map((step) => {
-                const Icon = step.icon;
+            {/* Quick Intervention Picker Pills */}
+            <div
+              data-testid="scan-intervention-picker"
+              className="mt-4 flex flex-wrap gap-2"
+            >
+              {SCAN_INTERVENTION_PRESETS.map((preset) => {
+                const selected = preset.id === selectedIntervention;
                 return (
-                  <li key={step.num} className="flex items-start gap-4 p-4 sm:p-5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-zinc-950/80 text-amber-400">
-                      <Icon className="h-4.5 w-4.5" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-zinc-100">
-                        {step.num}. {step.title}
-                      </p>
-                      <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
-                        {step.detail}
-                      </p>
-                    </div>
-                  </li>
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`intervention-pill-${preset.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setSelectedIntervention(preset.id)}
+                    className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-semibold transition-transform duration-75 active:scale-95 ${
+                      selected
+                        ? 'border-amber-400 bg-amber-500 text-zinc-950 shadow-sm'
+                        : 'border-white/12 bg-zinc-900/80 text-zinc-200 hover:border-amber-500/50 hover:text-amber-200'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
                 );
               })}
+            </div>
+
+            {/* Dynamic 4-Step Radar Preview */}
+            <ol className="mt-5 divide-y divide-white/10 rounded-2xl border border-white/10 bg-zinc-900/70 backdrop-blur-xl">
+              {activePreset.steps.map((step) => (
+                <li key={step.step} className="flex items-center gap-3.5 px-4 py-3">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-500/35 bg-zinc-950 font-mono text-xs font-bold text-amber-400 tabular-nums">
+                    {step.step}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-zinc-100">
+                      Step {step.step}/4 · {step.shortLabel}
+                    </p>
+                    <p className="truncate text-[11px] text-zinc-400">{step.instruction}</p>
+                  </div>
+                  <span className="shrink-0 font-mono text-[11px] font-semibold text-emerald-400 tabular-nums">
+                    {step.coveragePct}%
+                  </span>
+                </li>
+              ))}
             </ol>
 
-            <div className="mt-6 space-y-3">
+            <div className="mt-5 space-y-3">
               <button
                 type="button"
                 data-testid="pro-scan-unlock-btn"
                 onClick={handleUnlockAndStartCall}
-                className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-transform duration-75 hover:bg-amber-400 active:scale-95"
+                className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-transform duration-75 hover:bg-amber-400 active:scale-95"
               >
                 <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Sblocca Camera e Avvia Chiamata</span>
+                <span>Avvia Scansione Guidata</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -1185,7 +1270,7 @@ export function ProScanLiveModal({
           </div>
 
           <p className="mx-auto max-w-lg text-center text-[11px] text-zinc-500">
-            Inviamo solo singoli fotogrammi HD (max 1280px) e i messaggi vocali registrati esplicitamente per la stima tecnica.
+            Fotogrammi ottimizzati (max 960px, JPEG 0.80) per risposte istantanee su rete mobile 4G/5G e planimetria 2D quotata.
           </p>
         </div>
       )}
@@ -1282,8 +1367,18 @@ export function ProScanLiveModal({
 
             {(cameraStatus === 'live' || cameraStatus === 'photo') && (
               <>
-                <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/75 to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/80 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/92 via-black/45 to-transparent" />
+
+                <LaserScanOverlay
+                  active={!isDrawerExpanded}
+                  interventionLabel={activePreset.shortLabel}
+                  steps={activePreset.steps}
+                  capturedCount={guidedCapturedCount}
+                  coveragePct={coveragePct}
+                  isCapturing={isCapturingStep}
+                  onCaptureStep={() => void handleCaptureGuidedStep()}
+                />
 
                 {pendingTapMarker && (
                   <div

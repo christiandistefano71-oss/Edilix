@@ -113,10 +113,74 @@
   will-change: transform;
 }
 
+/* 60fps GPU-composited LiDAR laser scanner beams */
+@keyframes laser-sweep-y {
+  0% {
+    transform: translate3d(0, -10%, 0);
+    opacity: 0.25;
+  }
+  12%, 88% {
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate3d(0, 95vh, 0);
+  }
+  100% {
+    transform: translate3d(0, -10%, 0);
+    opacity: 0.25;
+  }
+}
+
+@keyframes laser-sweep-x {
+  0% {
+    transform: translate3d(-10%, 0, 0);
+    opacity: 0.2;
+  }
+  15%, 85% {
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(95vw, 0, 0);
+  }
+  100% {
+    transform: translate3d(-10%, 0, 0);
+    opacity: 0.2;
+  }
+}
+
+@keyframes lidar-node-pulse {
+  0%, 100% {
+    transform: scale(0.8);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+}
+
+.animate-laser-sweep-y {
+  animation: laser-sweep-y 3.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-laser-sweep-x {
+  animation: laser-sweep-x 4.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-lidar-node {
+  animation: lidar-node-pulse 2.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pro-view-in,
   .animate-pro-island-wave,
   .animate-pro-splash-sweep,
+  .animate-laser-sweep-y,
+  .animate-laser-sweep-x,
+  .animate-lidar-node,
   .animate-ping,
   .animate-pulse {
     animation: none !important;

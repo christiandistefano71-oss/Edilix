@@ -43,6 +43,37 @@ export interface DiagnosticReport {
   verificheConsigliate: string[];
 }
 
+export type ScanInterventionId =
+  | 'tinteggiatura'
+  | 'bagno'
+  | 'elettrico'
+  | 'pavimenti'
+  | 'altro_vocale';
+
+export interface FloorPlanOpening {
+  type: 'door' | 'window';
+  positionPct: number; // 15..85 along wall
+  widthMeters: number;
+}
+
+export interface FloorPlanWall {
+  id: 'A' | 'B' | 'C' | 'D';
+  label: string;
+  lengthMeters: number;
+  heightMeters: number;
+  openings: FloorPlanOpening[];
+}
+
+export interface FloorPlan2D {
+  roomName: string;
+  walls: FloorPlanWall[];
+  areaMq: number;
+  perimeterMl: number;
+  wallSurfaceMq: number;
+  ceilingHeightMeters: number;
+  notes?: string;
+}
+
 export interface QuoteRecord {
   id: string;
   numeroPreventivo: string;
@@ -63,6 +94,8 @@ export interface QuoteRecord {
   fornitorePreferito?: PreferredSupplier;
   noteTecniche: string;
   diagnosi?: DiagnosticReport;
+  planimetria?: FloorPlan2D;
+  tipoIntervento?: ScanInterventionId;
   garanziaMesi?: number;
   passaportoEmessoIl?: string;
   firmaDataUrl?: string;
@@ -118,6 +151,8 @@ export interface AnalyzeRequestPayload {
   fornitorePreferito?: PreferredSupplier;
   clienteNome?: string;
   clienteIndirizzo?: string;
+  tipoIntervento?: ScanInterventionId;
+  includeFloorPlan?: boolean;
   images: Array<{
     mimeType: string;
     dataBase64: string;
@@ -137,6 +172,7 @@ export interface AnalyzeResponsePayload {
   tariffaOrariaSuggerita: number;
   noteTecniche: string;
   diagnosi?: DiagnosticReport;
+  planimetria?: FloorPlan2D;
 }
 
 export interface ArHighlightBox {

@@ -1,8 +1,8 @@
 import type { MaterialItem } from '../types';
 
 export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
-export const LIVE_FRAME_MAX_WIDTH = 1280;
-export const LIVE_FRAME_JPEG_QUALITY = 0.88;
+export const LIVE_FRAME_MAX_WIDTH = 960;
+export const LIVE_FRAME_JPEG_QUALITY = 0.80;
 export const CAMERA_TO_MIC_DELAY_MS = 300;
 export const SPEECH_RESUME_DELAY_MS = 200;
 export const PRO_SCAN_GREETING_IT =

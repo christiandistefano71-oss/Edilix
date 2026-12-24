@@ -15,19 +15,19 @@ import {
   stripDataUrlPrefix,
 } from './geminiPayload';
 
-test('GEMINI_MODEL, HD 1280px compression and iOS turn-taking constants match spec', () => {
+test('GEMINI_MODEL, fast 960px compression and iOS turn-taking constants match spec', () => {
   assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
-  assert.equal(LIVE_FRAME_MAX_WIDTH, 1280);
-  assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.88);
+  assert.equal(LIVE_FRAME_MAX_WIDTH, 960);
+  assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.8);
   assert.equal(CAMERA_TO_MIC_DELAY_MS, 300);
   assert.equal(SPEECH_RESUME_DELAY_MS, 200);
   assert.match(PRO_SCAN_GREETING_IT, /Connesso/);
 });
 
-test('computeCompressedDimensions scales down preserving aspect ratio to max 1280px', () => {
-  assert.deepEqual(computeCompressedDimensions(1920, 1080, 1280), { width: 1280, height: 720 });
-  assert.deepEqual(computeCompressedDimensions(960, 1920, 1280), { width: 640, height: 1280 });
-  assert.deepEqual(computeCompressedDimensions(800, 600, 1280), { width: 800, height: 600 });
+test('computeCompressedDimensions scales down preserving aspect ratio to max 960px', () => {
+  assert.deepEqual(computeCompressedDimensions(1920, 1080, 960), { width: 960, height: 540 });
+  assert.deepEqual(computeCompressedDimensions(960, 1920, 960), { width: 480, height: 960 });
+  assert.deepEqual(computeCompressedDimensions(800, 600, 960), { width: 800, height: 600 });
 });
 
 test('pickBestItalianVoice prefers iOS Enhanced/Premium/Alice/Luca over robotic base voices', () => {

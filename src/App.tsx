@@ -6,6 +6,7 @@ import type {
   AppUsageState,
   MaterialItem,
   QuoteRecord,
+  ScanInterventionId,
   TradeCategory,
 } from './types';
 import {
@@ -112,11 +113,12 @@ export default function App() {
     capturedFrames: Array<{ dataUrl: string; base64: string }>;
     transcriptSummary: string;
     arTags: string[];
+    tipoIntervento?: ScanInterventionId;
   }) => {
     setAnalysisError(null);
     const nowIso = new Date().toISOString();
     const newId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const framesToSend = result.capturedFrames.slice(0, 3);
+    const framesToSend = result.capturedFrames.slice(0, 5);
     const arNote = result.arTags.length > 0 ? `Tag AR selezionati: ${result.arTags.join(', ')}.` : '';
     const liveReceiptNote =
       result.materiali.length > 0
@@ -149,6 +151,8 @@ export default function App() {
         ricaricoPercentuale: proScanConfig.markupPct,
         tariffaOraria: proScanConfig.hourlyRate,
         fornitorePreferito: usageState.preferredSupplier,
+        tipoIntervento: result.tipoIntervento,
+        includeFloorPlan: true,
         images: framesToSend.map((frame) => {
           const cleaned = stripDataUrlPrefix(frame.base64 || frame.dataUrl, 'image/jpeg');
           return {
@@ -209,6 +213,8 @@ export default function App() {
       aliquotaIva: getDefaultVatForRegime(usageState.fiscalRegime),
       fornitorePreferito: usageState.preferredSupplier,
       noteTecniche: finalNotes,
+      tipoIntervento: result.tipoIntervento,
+      planimetria: aiResult.planimetria,
       creatoIl: nowIso,
       aggiornatoIl: nowIso,
     };

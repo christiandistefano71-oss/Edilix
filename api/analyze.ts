@@ -61,6 +61,40 @@ const SCHEMA = {
       },
       required: ['causaProbabile', 'livelloUrgenza', 'sicurezza', 'verificheConsigliate'],
     },
+    planimetria: {
+      type: 'object',
+      properties: {
+        roomName: { type: 'string' },
+        ceilingHeightMeters: { type: 'number' },
+        walls: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              lengthMeters: { type: 'number' },
+              heightMeters: { type: 'number' },
+              openings: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string' },
+                    positionPct: { type: 'number' },
+                    widthMeters: { type: 'number' },
+                  },
+                  required: ['type', 'positionPct', 'widthMeters'],
+                },
+              },
+            },
+            required: ['id', 'label', 'lengthMeters', 'heightMeters', 'openings'],
+          },
+        },
+        notes: { type: 'string' },
+      },
+      required: ['roomName', 'ceilingHeightMeters', 'walls'],
+    },
   },
   required: ['titolo', 'categoria', 'materiali', 'oreManodopera', 'tariffaOrariaSuggerita', 'noteTecniche'],
 };
@@ -96,7 +130,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ? Number(body.ricaricoPercentuale)
       : 15;
     const tariffa = Number(body.tariffaOraria) > 0 ? Number(body.tariffaOraria) : 45;
-    const images = Array.isArray(body.images) ? body.images.slice(0, 3) : [];
+    const images = Array.isArray(body.images) ? body.images.slice(0, 5) : [];
+    const includeFloorPlan = Boolean(body.includeFloorPlan) || images.length >= 2;
+    const tipoIntervento = typeof body.tipoIntervento === 'string' ? body.tipoIntervento.trim() : '';
 
     if (!descrizione && images.length === 0) {
       res.status(400).json({ error: 'Inserisci almeno una foto reale o una descrizione tecnica.' });
@@ -118,14 +154,20 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       type: 'text',
       text: [
         `Modalità: ${mode === 'diagnostica' ? 'Dottore dei Guasti' : 'Preventivo Sopralluogo'}.`,
+        tipoIntervento ? `Intervento: ${tipoIntervento}.` : '',
         `Settore: ${categoria}. Fornitore: ${fornitore}.`,
         `Tariffa: €${tariffa}/h (ricarico ${ricarico}% applicato separatamente: restituisci prezzi netti).`,
         descrizione ? `Indicazioni:\n${descrizione}` : 'Descrivi solo ciò che è visibile nelle immagini.',
-      ].join('\n\n'),
+        includeFloorPlan
+          ? 'Ricostruisci sempre "planimetria" con le 4 pareti A-B-C-D stimate in metri, porte/finestre visibili e calcola la distinta materiali esattamente sui m²/ml risultanti.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     });
 
     const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8).
-Analizza solo ciò che è realmente visibile nelle foto o scritto dall'utente. Non inventare danni o componenti non presenti. Segnala misure/diametri mancanti in "noteTecniche" (e "verificheConsigliate" se diagnostica). Inserisci in "materiali" solo prodotti reali ricercabili su ${fornitore} con prezzi netti medi italiani in Euro (IVA esclusa). Rispondi in italiano rispettando lo schema JSON.`;
+Analizza solo ciò che è realmente visibile nelle foto o scritto dall'utente. Non inventare danni o componenti non presenti. Segnala misure/diametri mancanti in "noteTecniche" (e "verificheConsigliate" se diagnostica). Inserisci in "materiali" solo prodotti reali ricercabili su ${fornitore} con prezzi netti medi italiani in Euro (IVA esclusa).${includeFloorPlan ? ' Restituisci sempre il campo "planimetria" con pareti A-B-C-D, porte/finestre e altezza soffitto, calcolando le quantità materiali su quei m²/ml.' : ''} Rispondi in italiano rispettando lo schema JSON.`;
 
     const ai = new GoogleGenAI({
       apiKey,
@@ -137,6 +179,7 @@ Analizza solo ciò che è realmente visibile nelle foto o scritto dall'utente. N
       model,
       system_instruction: systemInstruction,
       input,
+      generation_config: { thinking_level: 'minimal' },
       store: false,
       response_format: {
         type: 'text',

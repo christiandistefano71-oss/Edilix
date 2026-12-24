@@ -5,6 +5,7 @@ import {
   stripDataUrlPrefix,
 } from '../src/utils/geminiPayload.ts';
 import { stripAudioDataUrlPrefix } from '../src/utils/audioRecorder.ts';
+import { normalizeFloorPlan } from '../src/utils/floorPlan.ts';
 
 export class GeminiEngineError extends Error {
   status: number;
@@ -109,6 +110,42 @@ export const ANALYSIS_RESPONSE_SCHEMA = {
       },
       required: ['causaProbabile', 'livelloUrgenza', 'sicurezza', 'verificheConsigliate'],
     },
+    planimetria: {
+      type: 'object',
+      description: 'Planimetria 2D quotata dell’ambiente rilevato dai fotogrammi della stanza (pareti A-B-C-D con lunghezze stimate in metri, porte/finestre e altezza soffitto).',
+      properties: {
+        roomName: { type: 'string', description: 'Nome ambiente (es. Camera matrimoniale, Bagno, Soggiorno).' },
+        ceilingHeightMeters: { type: 'number', description: 'Altezza stimata del soffitto in metri (default 2.7).' },
+        walls: {
+          type: 'array',
+          description: 'Le 4 pareti perimetrali in senso orario: A (fronte), B (destra), C (opposta), D (sinistra).',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Una tra: A, B, C, D.' },
+              label: { type: 'string', description: 'Etichetta breve parete.' },
+              lengthMeters: { type: 'number', description: 'Lunghezza stimata parete in metri.' },
+              heightMeters: { type: 'number', description: 'Altezza parete in metri.' },
+              openings: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    type: { type: 'string', description: 'door oppure window.' },
+                    positionPct: { type: 'number', description: 'Posizione lungo la parete da 15 a 85%.' },
+                    widthMeters: { type: 'number', description: 'Larghezza stimata apertura in metri.' },
+                  },
+                  required: ['type', 'positionPct', 'widthMeters'],
+                },
+              },
+            },
+            required: ['id', 'label', 'lengthMeters', 'heightMeters', 'openings'],
+          },
+        },
+        notes: { type: 'string', description: 'Nota breve su come sono state stimate le quote.' },
+      },
+      required: ['roomName', 'ceilingHeightMeters', 'walls'],
+    },
   },
   required: ['titolo', 'categoria', 'materiali', 'oreManodopera', 'tariffaOrariaSuggerita', 'noteTecniche'],
 };
@@ -198,7 +235,9 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
     Number.isFinite(Number(body.tariffaOraria)) && Number(body.tariffaOraria) > 0
       ? Number(body.tariffaOraria)
       : 45;
-  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 3) : [];
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 5) : [];
+  const includeFloorPlan = Boolean(body.includeFloorPlan) || rawImages.length >= 2;
+  const tipoIntervento = typeof body.tipoIntervento === 'string' ? body.tipoIntervento.trim() : '';
 
   if (!descrizione && rawImages.length === 0) {
     throw new GeminiEngineError(
@@ -209,6 +248,10 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
 
   const ai = createGeminiClient();
 
+  const floorPlanRule = includeFloorPlan
+    ? `\n5. PLANIMETRIA 2D QUOTATA OBBLIGATORIA: dai fotogrammi delle pareti e dalle note vocali ricostruisci il campo "planimetria" con le 4 pareti A-B-C-D in senso orario, lunghezze stimate in metri coerenti con un ambiente reale, porte/finestre individuate e altezza soffitto. Calcola la quantità dei "materiali" esattamente sui metri quadri/lineari derivati da quella planimetria!`
+    : '';
+
   const systemInstruction =
     mode === 'diagnostica'
       ? `Sei il "Dottore dei Guasti" di EDILIX, perito tecnico italiano (normative UNI 9182 / UNI EN 12056 / CEI 64-8).
@@ -216,16 +259,17 @@ REGOLE OBBLIGATORIE:
 1. DESCRIVI SOLO CIÒ CHE È VISIBILMENTE PRESENTE NELLE FOTO o esplicitamente scritto dall'utente. NON inventare guasti, componenti o materiali non visibili.
 2. Se nella foto mancano misure, diametri o dettagli per una stima sicura, segnalalo chiaramente come domanda tecnica dentro "noteTecniche" e "verificheConsigliate".
 3. Inserisci in "materiali" SOLO i componenti reali effettivamente riconosciuti o richiesti, con nomi commerciali cercabili su ${fornitorePreferito} e prezzi netti medi italiani in Euro (IVA esclusa, senza ricarico).
-4. Rispondi esclusivamente in italiano rispettando lo schema JSON.`
+4. Rispondi esclusivamente in italiano rispettando lo schema JSON.${floorPlanRule}`
       : `Sei il "Capo Cantiere Esperto" di EDILIX, perito preventivista italiano (normative UNI / CEI 64-8).
 REGOLE OBBLIGATORIE:
 1. DESCRIVI SOLO CIÒ CHE È VISIBILMENTE PRESENTE NELLE FOTO o esplicitamente scritto dall'utente. NON inventare componenti o lavori non giustificati dall'immagine/testo.
 2. Se mancano misure, diametri o tipologie di supporto, elenca le domande tecniche esatte da chiarire in "noteTecniche".
 3. Inserisci in "materiali" SOLO componenti reali ricercabili sul catalogo ${fornitorePreferito}, con prezzi netti medi italiani in Euro (IVA esclusa, senza applicare ricarico).
-4. Rispondi esclusivamente in italiano rispettando lo schema JSON.`;
+4. Rispondi esclusivamente in italiano rispettando lo schema JSON.${floorPlanRule}`;
 
   const promptText = [
     `Modalità: ${mode === 'diagnostica' ? 'Dottore dei Guasti' : 'Preventivo Sopralluogo'}.`,
+    tipoIntervento ? `Tipo intervento selezionato: ${tipoIntervento}.` : '',
     `Settore indicato: ${categoria}.`,
     `Fornitore di riferimento: ${fornitorePreferito}.`,
     `Tariffa oraria artigiano: €${tariffaOraria}/ora (ricarico materiali ${ricaricoPercentuale}% applicato separatamente dal software: restituisci prezzi netti).`,
@@ -233,9 +277,14 @@ REGOLE OBBLIGATORIE:
       ? `Descrizione / indicazioni dell'artigiano:\n${descrizione}`
       : 'Nessuna descrizione testuale: analizza esclusivamente ciò che è visibilmente presente nelle immagini allegate.',
     rawImages.length > 0
-      ? `Foto reali allegate: ${rawImages.length}.`
+      ? `Foto reali acquisite (angolazioni ambiente): ${rawImages.length}.`
       : 'Nessuna foto allegata.',
-  ].join('\n\n');
+    includeFloorPlan
+      ? 'Restituisci sempre "planimetria" con le 4 pareti A-B-C-D stimate in metri, porte/finestre visibili e calcola la distinta materiali in base ai m²/ml risultanti.'
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const inputBlocks: Array<
     | { type: 'image'; mime_type: string; data: string }
@@ -264,6 +313,7 @@ REGOLE OBBLIGATORIE:
       model: activeModel,
       system_instruction: systemInstruction,
       input: inputBlocks,
+      generation_config: { thinking_level: 'minimal' },
       store: false,
       response_format: {
         type: 'text',
@@ -280,7 +330,14 @@ REGOLE OBBLIGATORIE:
       );
     }
 
-    return JSON.parse(rawText);
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    const normalizedPlan = normalizeFloorPlan(parsed.planimetria);
+    if (normalizedPlan) {
+      parsed.planimetria = normalizedPlan;
+    } else {
+      delete parsed.planimetria;
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof GeminiEngineError) throw error;
     const status = extractHttpStatus(error);
@@ -404,6 +461,7 @@ REGOLE FERREE:
       model: activeModel,
       system_instruction: systemInstruction,
       input: inputBlocks,
+      generation_config: { thinking_level: 'minimal' },
       store: false,
       response_format: {
         type: 'text',

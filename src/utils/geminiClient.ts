@@ -10,6 +10,7 @@ import {
   stripDataUrlPrefix,
 } from './geminiPayload';
 import { stripAudioDataUrlPrefix } from './audioRecorder';
+import { normalizeFloorPlan } from './floorPlan';
 
 const ANALYZE_SCHEMA = {
   type: 'OBJECT',
@@ -44,6 +45,40 @@ const ANALYZE_SCHEMA = {
         },
       },
       required: ['causaProbabile', 'livelloUrgenza', 'sicurezza', 'verificheConsigliate'],
+    },
+    planimetria: {
+      type: 'OBJECT',
+      properties: {
+        roomName: { type: 'STRING' },
+        ceilingHeightMeters: { type: 'NUMBER' },
+        walls: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              id: { type: 'STRING' },
+              label: { type: 'STRING' },
+              lengthMeters: { type: 'NUMBER' },
+              heightMeters: { type: 'NUMBER' },
+              openings: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    type: { type: 'STRING' },
+                    positionPct: { type: 'NUMBER' },
+                    widthMeters: { type: 'NUMBER' },
+                  },
+                  required: ['type', 'positionPct', 'widthMeters'],
+                },
+              },
+            },
+            required: ['id', 'label', 'lengthMeters', 'heightMeters', 'openings'],
+          },
+        },
+        notes: { type: 'STRING' },
+      },
+      required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
   },
   required: ['titolo', 'categoria', 'materiali', 'oreManodopera', 'tariffaOrariaSuggerita', 'noteTecniche'],
@@ -162,6 +197,8 @@ async function callDirectGeminiRest(
         generationConfig: {
           responseMimeType: 'application/json',
           responseSchema,
+          temperature: 0.2,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
     });
@@ -250,7 +287,9 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
   const fornitore = payload.fornitorePreferito || 'Leroy Merlin';
 
   try {
-    return await callServerRoute<AnalyzeResponsePayload>('/api/analyze', payload);
+    const serverRes = await callServerRoute<AnalyzeResponsePayload>('/api/analyze', payload);
+    const normalizedPlan = normalizeFloorPlan(serverRes.planimetria);
+    return normalizedPlan ? { ...serverRes, planimetria: normalizedPlan } : serverRes;
   } catch (err) {
     const directKey = getClientViteApiKey();
     if (!isServerlessRouteUnavailable(err) || !directKey) {
@@ -258,7 +297,8 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
     }
 
     const parts: Array<Record<string, unknown>> = [];
-    for (const img of payload.images.slice(0, 3)) {
+    const imgs = payload.images.slice(0, 5);
+    for (const img of imgs) {
       const cleaned = stripDataUrlPrefix(img.dataBase64, img.mimeType);
       if (cleaned.base64) {
         parts.push({
@@ -269,22 +309,31 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
         });
       }
     }
+    const wantFloorPlan = Boolean(payload.includeFloorPlan) || imgs.length >= 2;
     const promptText = [
       `Modalità: ${payload.mode === 'diagnostica' ? 'Dottore dei Guasti' : 'Preventivo Sopralluogo'}.`,
+      payload.tipoIntervento ? `Tipo intervento: ${payload.tipoIntervento}.` : '',
       `Settore: ${payload.categoria}. Fornitore: ${fornitore}.`,
       `Tariffa oraria: €${payload.tariffaOraria}/ora (ricarico ${payload.ricaricoPercentuale}% applicato separatamente: restituisci prezzi netti).`,
       payload.descrizione
         ? `Indicazioni artigiano:\n${payload.descrizione}`
         : 'Analizza esclusivamente ciò che è visibile nelle immagini.',
-    ].join('\n\n');
+      wantFloorPlan
+        ? 'Restituisci sempre "planimetria" con le 4 pareti A-B-C-D stimate in metri, porte/finestre visibili e calcola la distinta materiali esattamente sui m²/ml risultanti.'
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     parts.push({ text: promptText });
 
-    return (await callDirectGeminiRest(
+    const rawRes = (await callDirectGeminiRest(
       directKey,
       buildTechnicalDirectorSystemPrompt(fornitore, payload.mode),
       parts,
       ANALYZE_SCHEMA,
     )) as AnalyzeResponsePayload;
+    const normalizedPlan = normalizeFloorPlan(rawRes.planimetria);
+    return normalizedPlan ? { ...rawRes, planimetria: normalizedPlan } : rawRes;
   }
 }
 

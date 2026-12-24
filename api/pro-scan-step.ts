@@ -193,6 +193,7 @@ REGOLE FERREE:
       model,
       system_instruction: systemInstruction,
       input,
+      generation_config: { thinking_level: 'minimal' },
       store: false,
       response_format: {
         type: 'text',

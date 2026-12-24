@@ -7,6 +7,8 @@ import {
   getFiscalRegimeLegalNotice,
 } from './quoteMath';
 import { getSupplierDisplayLabel } from './suppliers';
+import { renderFloorPlanSvgString } from './floorPlan';
+import type { FloorPlan2D } from '../types';
 
 export interface ExportQuotePdfParams {
   quote: QuoteRecord;
@@ -64,6 +66,40 @@ async function normalizeImageForPdf(
     };
     img.onerror = () => resolve(null);
     img.src = src;
+  });
+}
+
+async function rasterizeFloorPlanForPdf(
+  plan: FloorPlan2D,
+): Promise<NormalizedPdfImage | null> {
+  if (typeof document === 'undefined') return null;
+  return new Promise((resolve) => {
+    const svgString = renderFloorPlanSvgString(plan, 'print');
+    const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const width = 1120;
+        const height = 760;
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/png');
+        resolve({ dataUrl, width, height, format: 'PNG' });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = svgUrl;
   });
 }
 
@@ -272,6 +308,30 @@ export async function generateQuotePdfBlob(
         doc.addImage(photo.dataUrl, photo.format, px + 0.5, y + 0.5, thumbW - 1, thumbH - 1);
       });
       y += thumbH + 7;
+    }
+  }
+
+  // Quoted 2D Floor Plan (when available from PRO SCAN)
+  if (quote.planimetria) {
+    const planImg = await rasterizeFloorPlanForPdf(quote.planimetria);
+    if (planImg) {
+      const drawW = Math.min(contentWidth, 148);
+      const drawH = (drawW * planImg.height) / Math.max(1, planImg.width);
+      ensureSpace(drawH + 14);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(113, 113, 122);
+      doc.text(
+        `PLANIMETRIA 2D QUOTATA (${quote.planimetria.areaMq.toFixed(2)} m² · Perimetro ${quote.planimetria.perimeterMl.toFixed(2)} ml · Pareti nette ${quote.planimetria.wallSurfaceMq.toFixed(1)} m²)`,
+        margin,
+        y + 3,
+      );
+      y += 5.5;
+      const drawX = margin + (contentWidth - drawW) / 2;
+      doc.setDrawColor(212, 212, 216);
+      doc.rect(drawX, y, drawW, drawH);
+      doc.addImage(planImg.dataUrl, planImg.format, drawX + 0.5, y + 0.5, drawW - 1, drawH - 1);
+      y += drawH + 7;
     }
   }
 

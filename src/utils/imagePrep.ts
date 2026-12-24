@@ -6,8 +6,8 @@ export interface PreparedPhoto {
   name: string;
 }
 
-const MAX_DIMENSION = 1280;
-const JPEG_QUALITY = 0.88;
+const MAX_DIMENSION = 960;
+const JPEG_QUALITY = 0.80;
 
 function drawImageToJpegBase64(img: HTMLImageElement): { dataBase64: string; previewUrl: string } {
   let width = img.naturalWidth || img.width;
