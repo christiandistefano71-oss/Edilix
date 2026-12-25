@@ -65,6 +65,8 @@ interface QuoteResultViewProps {
   onUpdateQuote: (updated: QuoteRecord) => void;
   onBackToNew: () => void;
   onPdfExported?: () => void;
+  isPro?: boolean;
+  onRequestUpgrade?: (reason: 'pdf_hd' | 'scan_360' | 'upgrade') => void;
 }
 
 const UNIT_OPTIONS = ['pz', 'm', 'mq', 'kg', 'kit', 'rotolo', 'L'];
@@ -91,6 +93,8 @@ export function QuoteResultView({
   onUpdateQuote,
   onBackToNew,
   onPdfExported,
+  isPro = false,
+  onRequestUpgrade,
 }: QuoteResultViewProps) {
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [copiedOrder, setCopiedOrder] = useState(false);
@@ -209,6 +213,7 @@ export function QuoteResultView({
         companySignatureDataUrl,
         fiscalRegime,
         customSupplierName,
+        watermarkFloorPlan: !isPro,
       });
       const blobUrl = URL.createObjectURL(blob);
       setExportedPdf({ url: blobUrl, filename });
@@ -507,6 +512,7 @@ export function QuoteResultView({
           <FloorPlanCard
             key={quote.id}
             plan={quote.planimetria}
+            isPro={isPro}
             onChangePlan={(nextPlan) => patchQuote({ planimetria: nextPlan })}
             onRescaleMaterials={(prevAreaMq, nextAreaMq) =>
               patchQuote({
@@ -517,6 +523,7 @@ export function QuoteResultView({
                 ),
               })
             }
+            onRequestUpgrade={() => onRequestUpgrade?.('pdf_hd')}
           />
         )}
 

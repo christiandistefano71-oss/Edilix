@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Layers, Link2, Minus, Plus, RefreshCw, Ruler } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Crown, Layers, Link2, Minus, Plus, RefreshCw, Ruler, Sparkles } from 'lucide-react';
 import type { FloorPlan2D } from '../types';
 import {
+  applySectorClarification,
   computeFloorPlanMetrics,
   renderFloorPlanSvgString,
   updateFloorPlanWallLength,
@@ -9,14 +10,18 @@ import {
 
 interface FloorPlanCardProps {
   plan: FloorPlan2D;
+  isPro?: boolean;
   onChangePlan: (next: FloorPlan2D) => void;
   onRescaleMaterials?: (previousAreaMq: number, nextAreaMq: number) => void;
+  onRequestUpgrade?: () => void;
 }
 
 export function FloorPlanCard({
   plan,
+  isPro = false,
   onChangePlan,
   onRescaleMaterials,
+  onRequestUpgrade,
 }: FloorPlanCardProps) {
   const [syncOpposite, setSyncOpposite] = useState(true);
   const [baselineAreaMq, setBaselineAreaMq] = useState<number>(plan.areaMq);
@@ -28,6 +33,16 @@ export function FloorPlanCard({
     const svg = renderFloorPlanSvgString(normalized, 'dark');
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }, [normalized]);
+
+  const activeAmbiguity =
+    normalized.ambiguitaSettore && !normalized.ambiguitaSettore.resolved
+      ? normalized.ambiguitaSettore
+      : null;
+
+  const handleResolveAmbiguity = (option: string) => {
+    if (!activeAmbiguity) return;
+    onChangePlan(applySectorClarification(normalized, activeAmbiguity.wallId, option));
+  };
 
   const areaChanged =
     baselineAreaMq > 0 && Math.abs(normalized.areaMq - baselineAreaMq) >= 0.05;
@@ -104,6 +119,67 @@ export function FloorPlanCard({
           {syncOpposite ? 'Pareti opposte collegate' : 'Pareti indipendenti'}
         </button>
       </div>
+
+      {/* High-Value Time Saved Banner */}
+      <div
+        data-testid="floorplan-value-banner"
+        className="flex flex-col gap-3 rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex items-start gap-2.5">
+          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+          <p className="text-xs leading-relaxed text-emerald-100">
+            <strong className="font-semibold text-emerald-300">
+              Hai appena risparmiato 45 minuti di rilievo manuale
+            </strong>{' '}
+            e creato una planimetria da studio tecnico.
+          </p>
+        </div>
+        {!isPro && onRequestUpgrade && (
+          <button
+            type="button"
+            data-testid="unlock-pdf-hd-btn"
+            onClick={onRequestUpgrade}
+            className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-zinc-950 whitespace-nowrap transition-transform duration-75 hover:bg-amber-400 active:scale-95"
+          >
+            <Crown className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>PDF HD senza filigrana</span>
+          </button>
+        )}
+      </div>
+
+      {/* One-Tap Sector Ambiguity Check (Anti-Hallucination & Zero Duplication) */}
+      {activeAmbiguity && (
+        <div
+          data-testid="sector-ambiguity-card"
+          className="space-y-2.5 rounded-xl border border-amber-500/50 bg-amber-950/25 p-4"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                Verifica rapida · {activeAmbiguity.sectorLabel}
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-zinc-100">
+                {activeAmbiguity.question}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeAmbiguity.options.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                data-testid={`ambiguity-option-${opt.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                onClick={() => handleResolveAmbiguity(opt)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/50 bg-zinc-950/80 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-transform duration-75 hover:border-amber-400 hover:bg-amber-500 hover:text-zinc-950 active:scale-95"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {opt}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
         {/* Crisp CAD SVG Preview */}

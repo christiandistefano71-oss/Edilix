@@ -143,6 +143,21 @@ export const ANALYSIS_RESPONSE_SCHEMA = {
           },
         },
         notes: { type: 'string', description: 'Nota breve su come sono state stimate le quote.' },
+        ambiguitaSettore: {
+          type: 'object',
+          description: 'SOLO se un settore 360° è sfocato, buio o incompleto: domanda mirata con risposte rapide per chiarire prima di chiudere la planimetria.',
+          properties: {
+            wallId: { type: 'string', description: 'Una tra: A, B, C, D.' },
+            sectorLabel: { type: 'string', description: 'Es. Parete destra ingresso (90° Est).' },
+            question: { type: 'string', description: 'Es. Non ho visto bene la parete a destra dell’ingresso: è cieca o c’è una finestra?' },
+            options: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-3 risposte rapide cliccabili, es. ["Parete cieca", "C’è una finestra", "C’è una porta"].',
+            },
+          },
+          required: ['wallId', 'sectorLabel', 'question', 'options'],
+        },
       },
       required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
@@ -235,8 +250,9 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
     Number.isFinite(Number(body.tariffaOraria)) && Number(body.tariffaOraria) > 0
       ? Number(body.tariffaOraria)
       : 45;
-  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 5) : [];
-  const includeFloorPlan = Boolean(body.includeFloorPlan) || rawImages.length >= 2;
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 8) : [];
+  const isScan360 = Boolean(body.isScan360);
+  const includeFloorPlan = Boolean(body.includeFloorPlan) || isScan360 || rawImages.length >= 2;
   const tipoIntervento = typeof body.tipoIntervento === 'string' ? body.tipoIntervento.trim() : '';
 
   if (!descrizione && rawImages.length === 0) {
@@ -248,8 +264,12 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
 
   const ai = createGeminiClient();
 
+  const antiDuplicationRule = isScan360 || rawImages.length >= 4
+    ? `\n6. REGOLA FERREA ANTI-DUPLICAZIONE 360°: I fotogrammi rappresentano una rotazione continua a 360° ordinata in senso orario per gradi. Unisci le pareti adiacenti in un unico perimetro chiuso coerente: se una porta o una finestra compare sul bordo destro di un fotogramma e sul bordo sinistro del fotogramma successivo, si tratta della STESSA identica porta/finestra — NON duplicarla mai! Inoltre, se un settore appare sfocato, buio o incompleto, valorizza "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide cliccabili (es. "Parete cieca", "C'è una finestra", "C'è una porta").`
+    : '';
+
   const floorPlanRule = includeFloorPlan
-    ? `\n5. PLANIMETRIA 2D QUOTATA OBBLIGATORIA: dai fotogrammi delle pareti e dalle note vocali ricostruisci il campo "planimetria" con le 4 pareti A-B-C-D in senso orario, lunghezze stimate in metri coerenti con un ambiente reale, porte/finestre individuate e altezza soffitto. Calcola la quantità dei "materiali" esattamente sui metri quadri/lineari derivati da quella planimetria!`
+    ? `\n5. PLANIMETRIA 2D QUOTATA OBBLIGATORIA: dai fotogrammi delle pareti e dalle note vocali ricostruisci il campo "planimetria" con le 4 pareti A-B-C-D in senso orario, lunghezze stimate in metri coerenti con un ambiente reale, porte/finestre individuate e altezza soffitto. Calcola la quantità dei "materiali" esattamente sui metri quadri/lineari derivati da quella planimetria!${antiDuplicationRule}`
     : '';
 
   const systemInstruction =
@@ -291,11 +311,27 @@ REGOLE OBBLIGATORIE:
     | { type: 'text'; text: string }
   > = [];
 
-  for (const img of rawImages) {
+  rawImages.forEach((img, idx) => {
     if (img && typeof img === 'object' && typeof (img as { dataBase64?: unknown }).dataBase64 === 'string') {
-      const candidate = img as { dataBase64: string; mimeType?: string };
+      const candidate = img as {
+        dataBase64: string;
+        mimeType?: string;
+        angleDeg?: number;
+        compassLabel?: string;
+      };
       const cleaned = stripDataUrlPrefix(candidate.dataBase64, candidate.mimeType || 'image/jpeg');
       if (cleaned.base64.length > 0) {
+        if (typeof candidate.compassLabel === 'string' && candidate.compassLabel.trim()) {
+          inputBlocks.push({
+            type: 'text',
+            text: `Settore ${idx + 1}/${rawImages.length}: ${candidate.compassLabel.trim()}`,
+          });
+        } else if (Number.isFinite(Number(candidate.angleDeg))) {
+          inputBlocks.push({
+            type: 'text',
+            text: `Settore ${idx + 1}/${rawImages.length}: ${Math.round(Number(candidate.angleDeg))}°`,
+          });
+        }
         inputBlocks.push({
           type: 'image',
           mime_type: cleaned.mimeType,
@@ -303,7 +339,7 @@ REGOLE OBBLIGATORIE:
         });
       }
     }
-  }
+  });
 
   inputBlocks.push({ type: 'text', text: promptText });
 

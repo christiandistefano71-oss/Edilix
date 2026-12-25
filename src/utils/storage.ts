@@ -21,6 +21,7 @@ const VALID_FISCAL_REGIMES: FiscalRegime[] = ['ordinario_22', 'agevolato_10', 'f
 export const DEFAULT_USAGE_STATE: AppUsageState = {
   freeQuotesGenerated: 0,
   proScanTrialsUsed: 0,
+  scan360Used: 0,
   pdfsExportedCount: 0,
   isPro: false,
   onboardingCompleted: false,
@@ -130,6 +131,10 @@ export function loadUsageState(storage: StorageLike | null = getBrowserStorage()
       proScanTrialsUsed:
         typeof parsed.proScanTrialsUsed === 'number' && parsed.proScanTrialsUsed >= 0
           ? parsed.proScanTrialsUsed
+          : 0,
+      scan360Used:
+        typeof parsed.scan360Used === 'number' && parsed.scan360Used >= 0
+          ? parsed.scan360Used
           : 0,
       pdfsExportedCount:
         typeof parsed.pdfsExportedCount === 'number' && parsed.pdfsExportedCount >= 0

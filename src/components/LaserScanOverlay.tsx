@@ -1,170 +1,308 @@
-import { Camera, Check, ScanLine } from 'lucide-react';
-import type { ScanGuideStep } from '../utils/floorPlan';
+import { AlertTriangle, Check, Compass } from 'lucide-react';
+import {
+  SCAN_360_SECTORS,
+  SCAN_360_SECTOR_COUNT,
+  getEstimatedWallPreviewLabel,
+  getScan360CoveragePct,
+  getScan360GuidanceText,
+} from '../utils/scan360';
 
 interface LaserScanOverlayProps {
   active: boolean;
   interventionLabel: string;
-  steps: ScanGuideStep[];
-  capturedCount: number;
-  coveragePct: number;
-  isCapturing: boolean;
-  onCaptureStep: () => void;
+  capturedSectorIndices: number[];
+  currentHeadingDeg: number;
+  isTooFast: boolean;
+  gyroPermissionState: 'idle' | 'granted' | 'denied' | 'unsupported';
 }
 
-const ANCHOR_NODES = [
-  { top: '24%', left: '18%', delay: '0ms', color: 'bg-amber-400' },
-  { top: '31%', left: '72%', delay: '450ms', color: 'bg-emerald-400' },
-  { top: '48%', left: '34%', delay: '900ms', color: 'bg-emerald-400' },
-  { top: '53%', left: '79%', delay: '1300ms', color: 'bg-amber-400' },
-  { top: '39%', left: '54%', delay: '650ms', color: 'bg-amber-300' },
-];
+function buildSectorWedgePath(
+  cx: number,
+  cy: number,
+  rInner: number,
+  rOuter: number,
+  centerDeg: number,
+): string {
+  const half = 20; // 40° visual wedge inside 45° slot leaving clean 5° gap
+  const startRad = ((centerDeg - half - 90) * Math.PI) / 180;
+  const endRad = ((centerDeg + half - 90) * Math.PI) / 180;
+
+  const x1 = cx + rOuter * Math.cos(startRad);
+  const y1 = cy + rOuter * Math.sin(startRad);
+  const x2 = cx + rOuter * Math.cos(endRad);
+  const y2 = cy + rOuter * Math.sin(endRad);
+  const x3 = cx + rInner * Math.cos(endRad);
+  const y3 = cy + rInner * Math.sin(endRad);
+  const x4 = cx + rInner * Math.cos(startRad);
+  const y4 = cy + rInner * Math.sin(startRad);
+
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOuter} ${rOuter} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${rInner} ${rInner} 0 0 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
+}
 
 export function LaserScanOverlay({
   active,
   interventionLabel,
-  steps,
-  capturedCount,
-  coveragePct,
-  isCapturing,
-  onCaptureStep,
+  capturedSectorIndices,
+  currentHeadingDeg,
+  isTooFast,
+  gyroPermissionState,
 }: LaserScanOverlayProps) {
   if (!active) return null;
 
-  const totalSteps = steps.length;
-  const clampedCount = Math.min(totalSteps, capturedCount);
-  const currentStepIdx = Math.min(totalSteps - 1, clampedCount);
-  const currentStep = steps[currentStepIdx];
-  const isComplete = clampedCount >= totalSteps;
+  const capturedSet = new Set(capturedSectorIndices);
+  const capturedCount = capturedSet.size;
+  const coveragePct = getScan360CoveragePct(capturedCount);
+  const isComplete = capturedCount >= SCAN_360_SECTOR_COUNT;
+  const guidanceText = getScan360GuidanceText(capturedCount, isTooFast);
 
-  const radius = 17;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - Math.min(100, Math.max(0, coveragePct)) / 100);
+  // Apple Measure-style corner pin unlock progression across the 8 sectors
+  const leftCornerLocked = capturedCount >= 1;
+  const rightCornerLocked = capturedCount >= 2;
+  const wallNumber = Math.min(4, Math.floor(capturedCount / 2) + 1);
+  const liveWallLabel = getEstimatedWallPreviewLabel(wallNumber, capturedCount);
 
   return (
     <>
-      {/* 60fps Perspective Grid + Sweeping Amber/Emerald Laser Beams (pointer-events-none so 0ms tap passes straight through) */}
+      {/* 60fps Apple Measure Laser Grid, Floor-Wall Perimeter & Anchor Pins (pointer-events-none so 0ms tap passes through) */}
       <div
         aria-hidden="true"
         data-testid="lidar-laser-overlay"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
-        {/* Subtle perspective floor/wall CAD grid */}
+        {/* Subtle CAD perspective grid */}
         <div
           className="absolute inset-0 opacity-20"
           style={{
             backgroundImage:
-              'linear-gradient(to right, rgba(245,158,11,0.32) 1px, transparent 1px), linear-gradient(to bottom, rgba(52,211,153,0.26) 1px, transparent 1px)',
+              'linear-gradient(to right, rgba(245,158,11,0.3) 1px, transparent 1px), linear-gradient(to bottom, rgba(52,211,153,0.22) 1px, transparent 1px)',
             backgroundSize: '48px 48px',
             maskImage:
-              'radial-gradient(ellipse 85% 65% at 50% 44%, rgba(0,0,0,0.95) 20%, transparent 90%)',
+              'radial-gradient(ellipse 85% 65% at 50% 45%, rgba(0,0,0,0.95) 20%, transparent 90%)',
             WebkitMaskImage:
-              'radial-gradient(ellipse 85% 65% at 50% 44%, rgba(0,0,0,0.95) 20%, transparent 90%)',
+              'radial-gradient(ellipse 85% 65% at 50% 45%, rgba(0,0,0,0.95) 20%, transparent 90%)',
           }}
         />
 
-        {/* Horizontal sweeping amber-emerald laser line */}
-        <div className="animate-laser-sweep-y absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_16px_2px_rgba(245,158,11,0.7)]" />
+        {/* Sweeping vertical & horizontal LiDAR scan beams */}
+        <div className="animate-laser-sweep-y absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-amber-400/90 to-transparent shadow-[0_0_14px_2px_rgba(245,158,11,0.6)]" />
+        <div className="animate-laser-sweep-x absolute inset-y-0 left-0 w-[1.5px] bg-gradient-to-b from-transparent via-emerald-400/80 to-transparent shadow-[0_0_12px_2px_rgba(52,211,153,0.45)]" />
 
-        {/* Vertical sweeping emerald scanner beam */}
-        <div className="animate-laser-sweep-x absolute inset-y-0 left-0 w-[1.5px] bg-gradient-to-b from-transparent via-emerald-400/90 to-transparent shadow-[0_0_14px_2px_rgba(52,211,153,0.55)]" />
+        {/* Apple Measure SVG Floor-Wall Perimeter + Vertical Corner Lines + Live Dimension Badges */}
+        <svg
+          className="absolute inset-0 h-full w-full"
+          viewBox="0 0 390 844"
+          preserveAspectRatio="none"
+        >
+          {/* Left vertical wall-corner laser guide */}
+          <line
+            x1="64"
+            y1="250"
+            x2="64"
+            y2="545"
+            stroke={leftCornerLocked ? '#f59e0b' : 'rgba(245,158,11,0.4)'}
+            strokeWidth="1.6"
+            strokeDasharray="6 5"
+          />
+          {/* Right vertical wall-corner laser guide */}
+          <line
+            x1="326"
+            y1="250"
+            x2="326"
+            y2="545"
+            stroke={rightCornerLocked ? '#34d399' : 'rgba(245,158,11,0.4)'}
+            strokeWidth="1.6"
+            strokeDasharray="6 5"
+          />
+          {/* Floor-wall laser perimeter base line */}
+          <line
+            x1="18"
+            y1="560"
+            x2="64"
+            y2="545"
+            stroke="rgba(245,158,11,0.55)"
+            strokeWidth="1.6"
+            strokeDasharray="5 4"
+          />
+          <line
+            x1="64"
+            y1="545"
+            x2="326"
+            y2="545"
+            stroke={isComplete ? '#34d399' : '#f59e0b'}
+            strokeWidth="2.4"
+            strokeDasharray="8 5"
+          />
+          <line
+            x1="326"
+            y1="545"
+            x2="372"
+            y2="560"
+            stroke="rgba(245,158,11,0.55)"
+            strokeWidth="1.6"
+            strokeDasharray="5 4"
+          />
+          {/* Ceiling-wall subtle dashed line */}
+          <line
+            x1="64"
+            y1="250"
+            x2="326"
+            y2="250"
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="1.2"
+            strokeDasharray="5 5"
+          />
 
-        {/* Surface anchor telemetry dots */}
-        {ANCHOR_NODES.map((node, idx) => (
-          <span
-            key={idx}
-            className="animate-lidar-node absolute flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
-            style={{ top: node.top, left: node.left, animationDelay: node.delay }}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${node.color} shadow-[0_0_8px_currentColor]`} />
-            <span className="absolute inset-0 rounded-full border border-emerald-400/45" />
-          </span>
-        ))}
+          {/* Glowing amber circular anchor pins locked onto room corners */}
+          {[
+            { cx: 64, cy: 545, locked: leftCornerLocked },
+            { cx: 326, cy: 545, locked: rightCornerLocked },
+            { cx: 64, cy: 250, locked: capturedCount >= 3 },
+            { cx: 326, cy: 250, locked: capturedCount >= 4 },
+          ].map((pin, idx) => (
+            <g key={idx}>
+              <circle
+                cx={pin.cx}
+                cy={pin.cy}
+                r={pin.locked ? '10' : '7'}
+                fill={pin.locked ? 'rgba(245,158,11,0.22)' : 'rgba(255,255,255,0.08)'}
+                stroke={pin.locked ? '#f59e0b' : 'rgba(245,158,11,0.5)'}
+                strokeWidth="1.5"
+              />
+              <circle
+                cx={pin.cx}
+                cy={pin.cy}
+                r="3.2"
+                fill={pin.locked ? '#fbbf24' : '#fde68a'}
+              />
+            </g>
+          ))}
+        </svg>
+
+        {/* Floating Apple Measure Live Quote Pills */}
+        <div
+          data-testid="live-wall-measure-badge"
+          className="absolute left-1/2 top-[62.5%] -translate-x-1/2 rounded-full border border-amber-400/60 bg-zinc-950/80 px-3 py-1 font-mono text-[11px] font-bold text-amber-300 shadow-lg backdrop-blur-md whitespace-nowrap"
+        >
+          {liveWallLabel}
+        </div>
+        <div
+          data-testid="live-height-measure-badge"
+          className="absolute left-4 top-[44%] -translate-y-1/2 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-200 backdrop-blur-md whitespace-nowrap"
+        >
+          Altezza: ~2.70m
+        </div>
       </div>
 
-      {/* Top Guided Radar & Circular Coverage Gauge */}
+      {/* Top HUD Bar: Left Guidance / Speed Warning + Right 8-Sector 360° Compass Radar (ZERO manual shutter button!) */}
       <div
         data-hud-overlay="true"
         data-testid="guided-scan-radar"
-        className="absolute inset-x-0 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.3rem))] z-20 mx-auto max-w-xl px-3"
+        className="pointer-events-none absolute inset-x-0 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.3rem))] z-20 mx-auto flex max-w-xl items-start justify-between gap-2.5 px-3"
       >
-        <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-amber-500/30 bg-zinc-950/78 px-3 py-2 backdrop-blur-xl">
-          {/* Circular Coverage Progress Ring */}
-          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center">
-            <svg className="h-10 w-10 -rotate-90" viewBox="0 0 42 42" aria-hidden="true">
-              <circle
-                cx="21"
-                cy="21"
-                r={radius}
-                fill="none"
-                stroke="rgba(255,255,255,0.12)"
-                strokeWidth="3.5"
-              />
-              <circle
-                cx="21"
-                cy="21"
-                r={radius}
-                fill="none"
-                stroke={isComplete ? '#34d399' : '#f59e0b'}
-                strokeWidth="3.5"
-                strokeLinecap="round"
-                strokeDasharray={circumference}
-                strokeDashoffset={dashOffset}
-                className="transition-[stroke-dashoffset,stroke] duration-300"
-              />
-            </svg>
+        {/* Left Guidance & Rotation Velocity Alert */}
+        <div
+          data-testid={isTooFast ? 'speed-warning-banner' : 'scan360-guidance-banner'}
+          className={`min-w-0 flex-1 rounded-2xl border px-3 py-2.5 backdrop-blur-xl transition-colors duration-200 ${
+            isTooFast
+              ? 'border-red-500/80 bg-red-950/85 text-red-100'
+              : isComplete
+                ? 'border-emerald-500/60 bg-emerald-950/78 text-emerald-100'
+                : 'border-amber-500/35 bg-zinc-950/78 text-zinc-100'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
+            {isTooFast ? (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
+            ) : isComplete ? (
+              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Compass className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+            )}
             <span
-              data-testid="room-coverage-pct"
-              className={`font-mono text-[9.5px] font-bold tabular-nums ${
-                isComplete ? 'text-emerald-300' : 'text-amber-300'
+              className={`truncate ${
+                isTooFast ? 'text-red-300' : isComplete ? 'text-emerald-300' : 'text-amber-400'
               }`}
             >
-              {coveragePct}%
+              {isTooFast
+                ? 'Velocità elevata'
+                : isComplete
+                  ? `Rilievo 360° 100% · ${interventionLabel}`
+                  : `Rilievo 360° · ${capturedCount}/8 settori · ${interventionLabel}`}
             </span>
           </div>
-
-          {/* Step Instruction Copy */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-400">
-              <ScanLine className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                {isComplete
-                  ? `Copertura Stanza 100% · ${interventionLabel}`
-                  : `Step ${currentStep.step}/${totalSteps} · ${interventionLabel}`}
-              </span>
-            </div>
-            <p data-testid="guided-step-instruction" className="text-[11.5px] font-medium leading-tight text-zinc-100 line-clamp-2">
-              {isComplete
-                ? 'Tutti i lati acquisiti! Premi Preventivo per la planimetria 2D.'
-                : currentStep.instruction}
-            </p>
-          </div>
-
-          {/* One-Tap Keyframe Capture Trigger */}
-          <button
-            type="button"
-            data-testid="capture-wall-step-btn"
-            disabled={isCapturing}
-            onClick={onCaptureStep}
-            className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold whitespace-nowrap transition-transform duration-75 active:scale-95 disabled:opacity-50 ${
-              isComplete
-                ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
-                : 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
-            }`}
+          <p
+            data-testid="guided-step-instruction"
+            className="mt-0.5 text-[11.5px] font-medium leading-tight line-clamp-3"
           >
-            {isComplete ? (
-              <>
-                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>+Foto</span>
-              </>
-            ) : (
-              <>
-                <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {clampedCount + 1}/{totalSteps}
-                </span>
-              </>
-            )}
-          </button>
+            {guidanceText}
+          </p>
+          {gyroPermissionState === 'denied' && !isComplete && (
+            <p className="mt-1 text-[10px] text-amber-300/90">
+              Sensore bussola bloccato da Safari: attiva &quot;Movimento e orientamento&quot; o ruota lentamente.
+            </p>
+          )}
+        </div>
+
+        {/* Right: 8-Sector 360° Compass Radar SVG */}
+        <div
+          data-testid="compass-radar-360"
+          className="relative flex h-[78px] w-[78px] shrink-0 flex-col items-center justify-center rounded-2xl border border-white/15 bg-zinc-950/82 p-1 backdrop-blur-xl shadow-lg"
+        >
+          <svg viewBox="0 0 80 80" className="h-[68px] w-[68px]" aria-label="Radar Bussola 360 gradi">
+            {/* Background ring */}
+            <circle cx="40" cy="40" r="34" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+            <circle cx="40" cy="40" r="20" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" strokeDasharray="2 2" />
+
+            {/* 8 Compass Sector Wedges */}
+            {SCAN_360_SECTORS.map((sector) => {
+              const isCaptured = capturedSet.has(sector.index);
+              return (
+                <path
+                  key={sector.index}
+                  data-testid={`radar-sector-${sector.index}`}
+                  data-captured={isCaptured ? 'true' : 'false'}
+                  d={buildSectorWedgePath(40, 40, 21, 33, sector.angleDeg)}
+                  fill={isCaptured ? '#10b981' : 'rgba(255,255,255,0.12)'}
+                  stroke={isCaptured ? '#34d399' : 'rgba(255,255,255,0.18)'}
+                  strokeWidth="0.6"
+                  className="transition-colors duration-200"
+                />
+              );
+            })}
+
+            {/* Live Heading Needle */}
+            <g transform={`rotate(${currentHeadingDeg} 40 40)`}>
+              <line x1="40" y1="40" x2="40" y2="10" stroke="#f59e0b" strokeWidth="1.8" strokeLinecap="round" />
+              <circle cx="40" cy="10" r="2.2" fill="#fbbf24" />
+            </g>
+
+            {/* Cardinal N marker */}
+            <text
+              x="40"
+              y="6"
+              textAnchor="middle"
+              fontFamily="ui-monospace, monospace"
+              fontSize="6"
+              fontWeight="800"
+              fill="#fbbf24"
+            >
+              N
+            </text>
+
+            {/* Center coverage % */}
+            <text
+              data-testid="room-coverage-pct"
+              x="40"
+              y="43"
+              textAnchor="middle"
+              fontFamily="ui-monospace, monospace"
+              fontSize="11"
+              fontWeight="800"
+              fill={isComplete ? '#34d399' : '#f4f4f5'}
+            >
+              {coveragePct}%
+            </text>
+          </svg>
         </div>
       </div>
     </>

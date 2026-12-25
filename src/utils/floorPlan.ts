@@ -1,5 +1,6 @@
 import type {
   FloorPlan2D,
+  FloorPlanAmbiguity,
   FloorPlanOpening,
   FloorPlanWall,
   MaterialItem,
@@ -170,6 +171,7 @@ export function computeFloorPlanMetrics(plan: FloorPlan2D): FloorPlan2D {
     wallSurfaceMq,
     ceilingHeightMeters: ceilingHeight,
     notes: plan.notes?.trim() || undefined,
+    ambiguitaSettore: plan.ambiguitaSettore,
   };
 }
 
@@ -217,6 +219,28 @@ export function normalizeFloorPlan(raw: unknown): FloorPlan2D | undefined {
   });
   if (!hasValidLength) return undefined;
 
+  const rawAmb = obj.ambiguitaSettore;
+  let ambiguitaSettore: FloorPlanAmbiguity | undefined;
+  if (rawAmb && typeof rawAmb === 'object') {
+    const a = rawAmb as Record<string, unknown>;
+    const rawWall = String(a.wallId || 'B').toUpperCase();
+    const wallId: 'A' | 'B' | 'C' | 'D' =
+      rawWall === 'A' || rawWall === 'B' || rawWall === 'C' || rawWall === 'D' ? rawWall : 'B';
+    const question = typeof a.question === 'string' ? a.question.trim() : '';
+    const options = Array.isArray(a.options)
+      ? a.options.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+      : [];
+    if (question && options.length >= 2) {
+      ambiguitaSettore = {
+        wallId,
+        sectorLabel: typeof a.sectorLabel === 'string' && a.sectorLabel.trim() ? a.sectorLabel.trim() : `Parete ${wallId}`,
+        question,
+        options,
+        resolved: Boolean(a.resolved),
+      };
+    }
+  }
+
   return computeFloorPlanMetrics({
     roomName: typeof obj.roomName === 'string' && obj.roomName.trim() ? obj.roomName.trim() : 'Ambiente Rilevato',
     walls: parsedWalls,
@@ -225,6 +249,54 @@ export function normalizeFloorPlan(raw: unknown): FloorPlan2D | undefined {
     wallSurfaceMq: Number(obj.wallSurfaceMq) || 0,
     ceilingHeightMeters: ceilingHeight,
     notes: typeof obj.notes === 'string' ? obj.notes.trim() : undefined,
+    ambiguitaSettore,
+  });
+}
+
+/**
+ * Applies a one-tap artisan answer to a blurry/ambiguous sector question,
+ * updating the wall's openings deterministically and marking the check resolved.
+ */
+export function applySectorClarification(
+  plan: FloorPlan2D,
+  wallId: 'A' | 'B' | 'C' | 'D',
+  chosenOption: string,
+): FloorPlan2D {
+  const lower = chosenOption.toLowerCase();
+  const isBlind = lower.includes('ciec') || lower.includes('nessun') || lower.includes('pien');
+  const isWindow = lower.includes('finestr') || lower.includes('balcon') || lower.includes('luce');
+  const isDoor = lower.includes('port');
+
+  const updatedWalls = plan.walls.map((w) => {
+    if (w.id !== wallId) return w;
+    if (isBlind) {
+      return { ...w, openings: [] };
+    }
+    if (isWindow) {
+      const hasWindow = w.openings.some((o) => o.type === 'window');
+      if (hasWindow) return w;
+      return {
+        ...w,
+        openings: [...w.openings, { type: 'window' as const, positionPct: 50, widthMeters: 1.2 }],
+      };
+    }
+    if (isDoor) {
+      const hasDoor = w.openings.some((o) => o.type === 'door');
+      if (hasDoor) return w;
+      return {
+        ...w,
+        openings: [...w.openings, { type: 'door' as const, positionPct: 45, widthMeters: 0.85 }],
+      };
+    }
+    return w;
+  });
+
+  return computeFloorPlanMetrics({
+    ...plan,
+    walls: updatedWalls,
+    ambiguitaSettore: plan.ambiguitaSettore
+      ? { ...plan.ambiguitaSettore, resolved: true }
+      : undefined,
   });
 }
 
@@ -277,13 +349,19 @@ export function rescaleMaterialsToFloorPlan(
   });
 }
 
+export interface FloorPlanSvgOptions {
+  watermark?: boolean;
+}
+
 /**
- * Generates a crisp, CAD-grade 2D technical SVG floor plan string usable inline
- * in React AND rasterizable onto an HTML5 Canvas for high-DPI A4 PDF embedding.
+ * Generates an architectural CAD-grade 2D SVG floor plan with thick structural walls,
+ * real door swing arcs, double-glazed window symbols, dimension extension lines with
+ * diagonal CAD ticks, North compass rose, and optional Free-tier preview watermark.
  */
 export function renderFloorPlanSvgString(
   rawPlan: FloorPlan2D,
   theme: 'dark' | 'print' = 'dark',
+  options: FloorPlanSvgOptions = {},
 ): string {
   const plan = computeFloorPlanMetrics(rawPlan);
   const wA = plan.walls.find((w) => w.id === 'A')!;
@@ -294,135 +372,195 @@ export function renderFloorPlanSvgString(
   const avgW = (wA.lengthMeters + wC.lengthMeters) / 2;
   const avgH = (wB.lengthMeters + wD.lengthMeters) / 2;
 
-  const vbW = 560;
-  const vbH = 380;
-  const maxDrawW = 330;
-  const maxDrawH = 210;
+  const vbW = 580;
+  const vbH = 400;
+  const maxDrawW = 328;
+  const maxDrawH = 208;
   const scale = Math.min(maxDrawW / Math.max(0.5, avgW), maxDrawH / Math.max(0.5, avgH));
-  const rectW = Math.max(120, Math.round(avgW * scale));
-  const rectH = Math.max(96, Math.round(avgH * scale));
+  const rectW = Math.max(126, Math.round(avgW * scale));
+  const rectH = Math.max(100, Math.round(avgH * scale));
   const x0 = Math.round((vbW - rectW) / 2);
-  const y0 = Math.round((vbH - rectH) / 2);
+  const y0 = Math.round((vbH - rectH) / 2) + 4;
   const x1 = x0 + rectW;
   const y1 = y0 + rectH;
+  const wallT = 10; // Architectural structural wall thickness in SVG units
 
   const isPrint = theme === 'print';
-  const bg = isPrint ? '#ffffff' : '#0b0c10';
-  const grid = isPrint ? '#e4e4e7' : '#1f232b';
-  const wallStroke = isPrint ? '#18181b' : '#f59e0b';
-  const roomFill = isPrint ? '#f4f4f5' : '#14171f';
-  const dimLine = isPrint ? '#71717a' : '#6b7280';
-  const textMain = isPrint ? '#18181b' : '#f4f4f5';
+  const bg = isPrint ? '#ffffff' : '#0a0c10';
+  const gridMinor = isPrint ? '#f1f5f9' : '#151922';
+  const gridMajor = isPrint ? '#e2e8f0' : '#202633';
+  const wallFill = isPrint ? '#27272a' : '#2a2f3d';
+  const wallStroke = isPrint ? '#09090b' : '#f59e0b';
+  const roomFill = isPrint ? '#fafafa' : '#11151d';
+  const dimLine = isPrint ? '#52525b' : '#71717a';
+  const textMain = isPrint ? '#09090b' : '#f4f4f5';
   const textSub = isPrint ? '#52525b' : '#a1a1aa';
   const accent = isPrint ? '#b45309' : '#f59e0b';
-  const windowColor = isPrint ? '#0284c7' : '#38bdf8';
-  const doorColor = isPrint ? '#059669' : '#34d399';
-  const badgeBg = isPrint ? '#fef3c7' : '#272013';
+  const windowColor = isPrint ? '#0369a1' : '#38bdf8';
+  const doorColor = isPrint ? '#047857' : '#34d399';
+  const badgeBg = isPrint ? '#fffbeb' : '#1f190e';
 
   const drawWallOpenings = (wall: FloorPlanWall): string => {
     return wall.openings
       .map((op) => {
-        const ratio = clamp(op.positionPct, 18, 82) / 100;
-        const lenPx = clamp(op.widthMeters * scale, 22, (wall.id === 'A' || wall.id === 'C' ? rectW : rectH) * 0.45);
+        const ratio = clamp(op.positionPct, 20, 80) / 100;
+        const lenPx = clamp(
+          op.widthMeters * scale,
+          26,
+          (wall.id === 'A' || wall.id === 'C' ? rectW : rectH) * 0.42,
+        );
         const half = lenPx / 2;
 
         if (wall.id === 'A' || wall.id === 'C') {
-          const wy = wall.id === 'A' ? y0 : y1;
+          const wy = wall.id === 'A' ? y0 - wallT / 2 : y1 + wallT / 2;
+          const innerEdge = wall.id === 'A' ? y0 : y1;
           const cx = x0 + rectW * ratio;
           const sx = cx - half;
           if (op.type === 'window') {
-            return `<rect x="${sx}" y="${wy - 4}" width="${lenPx}" height="8" fill="${bg}" stroke="${windowColor}" stroke-width="2" />
-                    <line x1="${sx + 2}" y1="${wy}" x2="${sx + lenPx - 2}" y2="${wy}" stroke="${windowColor}" stroke-width="1.5" />`;
+            return `<rect x="${sx}" y="${wy - wallT / 2 - 0.5}" width="${lenPx}" height="${wallT + 1}" fill="${bg}" />
+                    <line x1="${sx}" y1="${wy - wallT / 2}" x2="${sx}" y2="${wy + wallT / 2}" stroke="${wallStroke}" stroke-width="1.5" />
+                    <line x1="${sx + lenPx}" y1="${wy - wallT / 2}" x2="${sx + lenPx}" y2="${wy + wallT / 2}" stroke="${wallStroke}" stroke-width="1.5" />
+                    <rect x="${sx + 1}" y="${wy - 2.5}" width="${lenPx - 2}" height="5" fill="${windowColor}" fill-opacity="0.16" stroke="${windowColor}" stroke-width="1.5" />
+                    <line x1="${sx + 1}" y1="${wy}" x2="${sx + lenPx - 1}" y2="${wy}" stroke="${windowColor}" stroke-width="1.2" />`;
           }
           const swingDir = wall.id === 'A' ? 1 : -1;
-          const r = Math.min(lenPx, 28);
-          return `<rect x="${sx}" y="${wy - 4}" width="${lenPx}" height="8" fill="${bg}" />
-                  <line x1="${sx}" y1="${wy}" x2="${sx}" y2="${wy + swingDir * r}" stroke="${doorColor}" stroke-width="2" />
-                  <path d="M ${sx} ${wy + swingDir * r} A ${r} ${r} 0 0 ${swingDir > 0 ? 0 : 1} ${sx + r} ${wy}" fill="none" stroke="${doorColor}" stroke-width="1.2" stroke-dasharray="3 2" />`;
+          const r = Math.min(lenPx, 34);
+          return `<rect x="${sx}" y="${wy - wallT / 2 - 0.5}" width="${lenPx}" height="${wallT + 1}" fill="${roomFill}" />
+                  <line x1="${sx}" y1="${wy - wallT / 2}" x2="${sx}" y2="${wy + wallT / 2}" stroke="${wallStroke}" stroke-width="2" />
+                  <line x1="${sx + lenPx}" y1="${wy - wallT / 2}" x2="${sx + lenPx}" y2="${wy + wallT / 2}" stroke="${wallStroke}" stroke-width="2" />
+                  <line x1="${sx}" y1="${innerEdge}" x2="${sx}" y2="${innerEdge + swingDir * r}" stroke="${doorColor}" stroke-width="2.4" stroke-linecap="round" />
+                  <path d="M ${sx} ${innerEdge + swingDir * r} A ${r} ${r} 0 0 ${swingDir > 0 ? 0 : 1} ${sx + r} ${innerEdge}" fill="${doorColor}" fill-opacity="0.08" stroke="${doorColor}" stroke-width="1.3" stroke-dasharray="3.5 2" />`;
         }
 
-        const wx = wall.id === 'D' ? x0 : x1;
+        const wx = wall.id === 'D' ? x0 - wallT / 2 : x1 + wallT / 2;
+        const innerEdge = wall.id === 'D' ? x0 : x1;
         const cy = y0 + rectH * ratio;
         const sy = cy - half;
         if (op.type === 'window') {
-          return `<rect x="${wx - 4}" y="${sy}" width="8" height="${lenPx}" fill="${bg}" stroke="${windowColor}" stroke-width="2" />
-                  <line x1="${wx}" y1="${sy + 2}" x2="${wx}" y2="${sy + lenPx - 2}" stroke="${windowColor}" stroke-width="1.5" />`;
+          return `<rect x="${wx - wallT / 2 - 0.5}" y="${sy}" width="${wallT + 1}" height="${lenPx}" fill="${bg}" />
+                  <line x1="${wx - wallT / 2}" y1="${sy}" x2="${wx + wallT / 2}" y2="${sy}" stroke="${wallStroke}" stroke-width="1.5" />
+                  <line x1="${wx - wallT / 2}" y1="${sy + lenPx}" x2="${wx + wallT / 2}" y2="${sy + lenPx}" stroke="${wallStroke}" stroke-width="1.5" />
+                  <rect x="${wx - 2.5}" y="${sy + 1}" width="5" height="${lenPx - 2}" fill="${windowColor}" fill-opacity="0.16" stroke="${windowColor}" stroke-width="1.5" />
+                  <line x1="${wx}" y1="${sy + 1}" x2="${wx}" y2="${sy + lenPx - 1}" stroke="${windowColor}" stroke-width="1.2" />`;
         }
         const swingDir = wall.id === 'D' ? 1 : -1;
-        const r = Math.min(lenPx, 28);
-        return `<rect x="${wx - 4}" y="${sy}" width="8" height="${lenPx}" fill="${bg}" />
-                <line x1="${wx}" y1="${sy}" x2="${wx + swingDir * r}" y2="${sy}" stroke="${doorColor}" stroke-width="2" />
-                <path d="M ${wx + swingDir * r} ${sy} A ${r} ${r} 0 0 ${swingDir > 0 ? 1 : 0} ${wx} ${sy + r}" fill="none" stroke="${doorColor}" stroke-width="1.2" stroke-dasharray="3 2" />`;
+        const r = Math.min(lenPx, 34);
+        return `<rect x="${wx - wallT / 2 - 0.5}" y="${sy}" width="${wallT + 1}" height="${lenPx}" fill="${roomFill}" />
+                <line x1="${wx - wallT / 2}" y1="${sy}" x2="${wx + wallT / 2}" y2="${sy}" stroke="${wallStroke}" stroke-width="2" />
+                <line x1="${wx - wallT / 2}" y1="${sy + lenPx}" x2="${wx + wallT / 2}" y2="${sy + lenPx}" stroke="${wallStroke}" stroke-width="2" />
+                <line x1="${innerEdge}" y1="${sy}" x2="${innerEdge + swingDir * r}" y2="${sy}" stroke="${doorColor}" stroke-width="2.4" stroke-linecap="round" />
+                <path d="M ${innerEdge + swingDir * r} ${sy} A ${r} ${r} 0 0 ${swingDir > 0 ? 1 : 0} ${innerEdge} ${sy + r}" fill="${doorColor}" fill-opacity="0.08" stroke="${doorColor}" stroke-width="1.3" stroke-dasharray="3.5 2" />`;
       })
       .join('\n');
   };
 
   const titleSafe = sanitizeXmlText(plan.roomName);
+  const cadTick = (x: number, y: number) =>
+    `<line x1="${x - 3.5}" y1="${y + 3.5}" x2="${x + 3.5}" y2="${y - 3.5}" stroke="${accent}" stroke-width="1.4" />`;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}" role="img" aria-label="Planimetria 2D quotata ${titleSafe}">
+  const watermarkLayer = options.watermark
+    ? `<g opacity="0.16" transform="rotate(-24 ${vbW / 2} ${vbH / 2})">
+        <text x="${vbW / 2}" y="${vbH / 2 - 42}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#18181b" letter-spacing="0.14em">ANTEPRIMA GRATUITA</text>
+        <text x="${vbW / 2}" y="${vbH / 2 + 62}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="700" fill="#b45309" letter-spacing="0.12em">SBLOCCA PDF HD CON EDILIX PRO</text>
+      </g>`
+    : '';
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}" role="img" aria-label="Planimetria 2D architettonica quotata ${titleSafe}">
   <defs>
-    <pattern id="edilix-grid-${theme}" width="24" height="24" patternUnits="userSpaceOnUse">
-      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="${grid}" stroke-width="0.8" />
+    <pattern id="edilix-grid-minor-${theme}" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="${gridMinor}" stroke-width="0.6" />
+    </pattern>
+    <pattern id="edilix-grid-major-${theme}" width="64" height="64" patternUnits="userSpaceOnUse">
+      <rect width="64" height="64" fill="url(#edilix-grid-minor-${theme})" />
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="${gridMajor}" stroke-width="0.9" />
+    </pattern>
+    <pattern id="edilix-wall-hatch-${theme}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="${wallFill}" />
+      <line x1="0" y1="0" x2="0" y2="6" stroke="${isPrint ? '#52525b' : '#4b5563'}" stroke-width="1" opacity="0.45" />
     </pattern>
   </defs>
+
   <rect width="${vbW}" height="${vbH}" rx="12" fill="${bg}" />
-  <rect width="${vbW}" height="${vbH}" rx="12" fill="url(#edilix-grid-${theme})" />
+  <rect width="${vbW}" height="${vbH}" rx="12" fill="url(#edilix-grid-major-${theme})" />
 
-  <!-- Top Header Strip -->
-  <text x="20" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700" fill="${accent}" letter-spacing="0.08em">PLANIMETRIA 2D · EDILIX CAD</text>
-  <text x="${vbW - 20}" y="26" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="${textSub}">H soffitto ${plan.ceilingHeightMeters.toFixed(2)} m · Perimetro ${plan.perimeterMl.toFixed(2)} ml</text>
+  <!-- Header Technical Title Block -->
+  <text x="20" y="25" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="800" fill="${accent}" letter-spacing="0.09em">PLANIMETRIA ARCHITETTONICA 2D · EDILIX CAD</text>
+  <text x="${vbW - 60}" y="25" text-anchor="end" font-family="ui-monospace, monospace" font-size="10.5" fill="${textSub}">H ${plan.ceilingHeightMeters.toFixed(2)} m · Perim. ${plan.perimeterMl.toFixed(2)} ml</text>
 
-  <!-- Dimension Extension Lines -->
-  <line x1="${x0}" y1="${y0 - 28}" x2="${x1}" y2="${y0 - 28}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x0}" y1="${y0 - 34}" x2="${x0}" y2="${y0 - 8}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x1}" y1="${y0 - 34}" x2="${x1}" y2="${y0 - 8}" stroke="${dimLine}" stroke-width="1" />
+  <!-- North Compass Rose -->
+  <g transform="translate(${vbW - 34}, 24)">
+    <circle cx="0" cy="0" r="14" fill="${badgeBg}" stroke="${accent}" stroke-width="1" />
+    <polygon points="0,-10 3.2,2 0,0 -3.2,2" fill="${accent}" />
+    <polygon points="0,10 2.6,0 0,2 -2.6,0" fill="${dimLine}" opacity="0.55" />
+    <text x="0" y="-11.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="5.5" font-weight="800" fill="${textMain}">N</text>
+  </g>
 
-  <line x1="${x0}" y1="${y1 + 28}" x2="${x1}" y2="${y1 + 28}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x0}" y1="${y1 + 8}" x2="${x0}" y2="${y1 + 34}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x1}" y1="${y1 + 8}" x2="${x1}" y2="${y1 + 34}" stroke="${dimLine}" stroke-width="1" />
+  <!-- Outer Architectural Dimension Lines + Diagonal CAD Ticks -->
+  <line x1="${x0 - wallT}" y1="${y0 - 38}" x2="${x1 + wallT}" y2="${y0 - 38}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x0 - wallT}" y1="${y0 - 44}" x2="${x0 - wallT}" y2="${y0 - 16}" stroke="${dimLine}" stroke-width="0.9" />
+  <line x1="${x1 + wallT}" y1="${y0 - 44}" x2="${x1 + wallT}" y2="${y0 - 16}" stroke="${dimLine}" stroke-width="0.9" />
+  ${cadTick(x0 - wallT, y0 - 38)}${cadTick(x1 + wallT, y0 - 38)}
 
-  <line x1="${x1 + 28}" y1="${y0}" x2="${x1 + 28}" y2="${y1}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x1 + 8}" y1="${y0}" x2="${x1 + 34}" y2="${y0}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x1 + 8}" y1="${y1}" x2="${x1 + 34}" y2="${y1}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x0 - wallT}" y1="${y1 + 38}" x2="${x1 + wallT}" y2="${y1 + 38}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x0 - wallT}" y1="${y1 + 16}" x2="${x0 - wallT}" y2="${y1 + 44}" stroke="${dimLine}" stroke-width="0.9" />
+  <line x1="${x1 + wallT}" y1="${y1 + 16}" x2="${x1 + wallT}" y2="${y1 + 44}" stroke="${dimLine}" stroke-width="0.9" />
+  ${cadTick(x0 - wallT, y1 + 38)}${cadTick(x1 + wallT, y1 + 38)}
 
-  <line x1="${x0 - 28}" y1="${y0}" x2="${x0 - 28}" y2="${y1}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x0 - 34}" y1="${y0}" x2="${x0 - 8}" y2="${y0}" stroke="${dimLine}" stroke-width="1" />
-  <line x1="${x0 - 34}" y1="${y1}" x2="${x0 - 8}" y2="${y1}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x1 + 38}" y1="${y0 - wallT}" x2="${x1 + 38}" y2="${y1 + wallT}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x1 + 16}" y1="${y0 - wallT}" x2="${x1 + 44}" y2="${y0 - wallT}" stroke="${dimLine}" stroke-width="0.9" />
+  <line x1="${x1 + 16}" y1="${y1 + wallT}" x2="${x1 + 44}" y2="${y1 + wallT}" stroke="${dimLine}" stroke-width="0.9" />
+  ${cadTick(x1 + 38, y0 - wallT)}${cadTick(x1 + 38, y1 + wallT)}
 
-  <!-- Room Polygon Fill & Outer Wall Stroke -->
-  <rect x="${x0}" y="${y0}" width="${rectW}" height="${rectH}" fill="${roomFill}" stroke="${wallStroke}" stroke-width="4" />
+  <line x1="${x0 - 38}" y1="${y0 - wallT}" x2="${x0 - 38}" y2="${y1 + wallT}" stroke="${dimLine}" stroke-width="1" />
+  <line x1="${x0 - 44}" y1="${y0 - wallT}" x2="${x0 - 16}" y2="${y0 - wallT}" stroke="${dimLine}" stroke-width="0.9" />
+  <line x1="${x0 - 44}" y1="${y1 + wallT}" x2="${x0 - 16}" y2="${y1 + wallT}" stroke="${dimLine}" stroke-width="0.9" />
+  ${cadTick(x0 - 38, y0 - wallT)}${cadTick(x0 - 38, y1 + wallT)}
 
-  <!-- Detected Doors & Windows -->
+  <!-- Thick Structural Outer Walls (Double-Line Architectural Envelope) -->
+  <rect x="${x0 - wallT}" y="${y0 - wallT}" width="${rectW + wallT * 2}" height="${rectH + wallT * 2}" fill="url(#edilix-wall-hatch-${theme})" stroke="${wallStroke}" stroke-width="1.8" />
+  <!-- Interior Usable Floor Surface -->
+  <rect x="${x0}" y="${y0}" width="${rectW}" height="${rectH}" fill="${roomFill}" stroke="${wallStroke}" stroke-width="1.4" />
+
+  <!-- Subtle corner anchor pins -->
+  <circle cx="${x0}" cy="${y0}" r="2.2" fill="${accent}" />
+  <circle cx="${x1}" cy="${y0}" r="2.2" fill="${accent}" />
+  <circle cx="${x1}" cy="${y1}" r="2.2" fill="${accent}" />
+  <circle cx="${x0}" cy="${y1}" r="2.2" fill="${accent}" />
+
+  <!-- Architectural Doors (with swing arcs) & Double-Glazed Windows -->
   ${drawWallOpenings(wA)}
   ${drawWallOpenings(wB)}
   ${drawWallOpenings(wC)}
   ${drawWallOpenings(wD)}
 
   <!-- Center Area Readout -->
-  <text x="${vbW / 2}" y="${vbH / 2 - 12}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="${textSub}">${titleSafe}</text>
-  <text x="${vbW / 2}" y="${vbH / 2 + 12}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="24" font-weight="800" fill="${textMain}">${plan.areaMq.toFixed(2)} m²</text>
-  <text x="${vbW / 2}" y="${vbH / 2 + 31}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="${accent}">Pareti nette: ${plan.wallSurfaceMq.toFixed(1)} m²</text>
+  <text x="${vbW / 2}" y="${vbH / 2 - 12}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="${textSub}">${titleSafe}</text>
+  <text x="${vbW / 2}" y="${vbH / 2 + 14}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="25" font-weight="800" fill="${textMain}">${plan.areaMq.toFixed(2)} m²</text>
+  <text x="${vbW / 2}" y="${vbH / 2 + 32}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="${accent}">Calpestabili · Pareti nette ${plan.wallSurfaceMq.toFixed(1)} m²</text>
 
-  <!-- Wall A..D Dimension Labels -->
-  <rect x="${vbW / 2 - 42}" y="${y0 - 40}" width="84" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1" />
-  <text x="${vbW / 2}" y="${y0 - 26}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">A · ${wA.lengthMeters.toFixed(2)}m</text>
+  <!-- Wall A..D Dimension Badges -->
+  <rect x="${vbW / 2 - 44}" y="${y0 - 48}" width="88" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1.1" />
+  <text x="${vbW / 2}" y="${y0 - 34}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">A · ${wA.lengthMeters.toFixed(2)}m</text>
 
-  <rect x="${vbW / 2 - 42}" y="${y1 + 20}" width="84" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1" />
-  <text x="${vbW / 2}" y="${y1 + 34}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">C · ${wC.lengthMeters.toFixed(2)}m</text>
+  <rect x="${vbW / 2 - 44}" y="${y1 + 28}" width="88" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1.1" />
+  <text x="${vbW / 2}" y="${y1 + 42}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">C · ${wC.lengthMeters.toFixed(2)}m</text>
 
-  <rect x="${x1 + 14}" y="${vbH / 2 - 10}" width="82" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1" />
-  <text x="${x1 + 55}" y="${vbH / 2 + 4}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">B · ${wB.lengthMeters.toFixed(2)}m</text>
+  <rect x="${x1 + 22}" y="${y0 + rectH / 2 - 10}" width="84" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1.1" />
+  <text x="${x1 + 64}" y="${y0 + rectH / 2 + 4}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">B · ${wB.lengthMeters.toFixed(2)}m</text>
 
-  <rect x="${x0 - 96}" y="${vbH / 2 - 10}" width="82" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1" />
-  <text x="${x0 - 55}" y="${vbH / 2 + 4}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">D · ${wD.lengthMeters.toFixed(2)}m</text>
+  <rect x="${x0 - 106}" y="${y0 + rectH / 2 - 10}" width="84" height="20" rx="4" fill="${badgeBg}" stroke="${accent}" stroke-width="1.1" />
+  <text x="${x0 - 64}" y="${y0 + rectH / 2 + 4}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="${textMain}">D · ${wD.lengthMeters.toFixed(2)}m</text>
 
-  <!-- Legend -->
-  <g transform="translate(20, ${vbH - 22})">
-    <line x1="0" y1="0" x2="18" y2="0" stroke="${doorColor}" stroke-width="3" />
-    <text x="24" y="4" font-family="system-ui, sans-serif" font-size="10.5" fill="${textSub}">Porta</text>
-    <line x1="72" y1="0" x2="90" y2="0" stroke="${windowColor}" stroke-width="3" />
-    <text x="96" y="4" font-family="system-ui, sans-serif" font-size="10.5" fill="${textSub}">Finestra</text>
-    <text x="${vbW - 40}" y="4" text-anchor="end" font-family="system-ui, sans-serif" font-size="10" fill="${textSub}">Quote stimate modificabili</text>
+  <!-- Architectural Legend Footer -->
+  <g transform="translate(20, ${vbH - 18})">
+    <rect x="0" y="-6" width="16" height="8" fill="url(#edilix-wall-hatch-${theme})" stroke="${wallStroke}" stroke-width="1" />
+    <text x="21" y="2" font-family="system-ui, sans-serif" font-size="10" fill="${textSub}">Muro</text>
+    <line x1="60" y1="-2" x2="76" y2="-2" stroke="${doorColor}" stroke-width="2.5" />
+    <text x="81" y="2" font-family="system-ui, sans-serif" font-size="10" fill="${textSub}">Porta (arco)</text>
+    <rect x="152" y="-5" width="16" height="6" fill="${windowColor}" fill-opacity="0.2" stroke="${windowColor}" stroke-width="1.4" />
+    <text x="173" y="2" font-family="system-ui, sans-serif" font-size="10" fill="${textSub}">Finestra</text>
+    <text x="${vbW - 40}" y="2" text-anchor="end" font-family="system-ui, sans-serif" font-size="9.5" fill="${textSub}">Rilievo 360° anti-duplicazione · Quote editabili</text>
   </g>
+  ${watermarkLayer}
 </svg>`;
 }

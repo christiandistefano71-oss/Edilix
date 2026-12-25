@@ -77,6 +77,16 @@ const ANALYZE_SCHEMA = {
           },
         },
         notes: { type: 'STRING' },
+        ambiguitaSettore: {
+          type: 'OBJECT',
+          properties: {
+            wallId: { type: 'STRING' },
+            sectorLabel: { type: 'STRING' },
+            question: { type: 'STRING' },
+            options: { type: 'ARRAY', items: { type: 'STRING' } },
+          },
+          required: ['wallId', 'sectorLabel', 'question', 'options'],
+        },
       },
       required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
@@ -149,6 +159,7 @@ function getClientViteModel(): string {
 function buildTechnicalDirectorSystemPrompt(
   fornitorePreferito: string,
   mode: 'pro_scan' | 'preventivo' | 'diagnostica',
+  isScan360 = false,
 ): string {
   if (mode === 'pro_scan') {
     return `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri scarichi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
@@ -170,13 +181,17 @@ REGOLE FERREE:
    - Aggiungi in "addedItems" SOLO componenti commerciali reali appena concordati o chiaramente necessari con prezzi netti medi italiani in Euro (IVA esclusa). Se mancano ancora conferme/misure, lascia "addedItems": [] e fai 1 domanda tecnica precisa in "followUpQuestions" con opzioni rapide.`;
   }
 
+  const antiDup = isScan360
+    ? ` REGOLA FERREA ANTI-DUPLICAZIONE 360°: I fotogrammi rappresentano una rotazione continua a 360° ordinata in senso orario per gradi. Unisci le pareti adiacenti in un unico perimetro chiuso coerente: se una porta o una finestra compare sul bordo destro di un fotogramma e sul bordo sinistro del fotogramma successivo, si tratta della STESSA identica porta/finestra — NON duplicarla mai! Se un settore appare sfocato o incompleto, valorizza "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide.`
+    : '';
+
   if (mode === 'diagnostica') {
     return `Sei il "Dottore dei Guasti", Direttore Tecnico Edile e Impiantistico italiano con 30 anni di esperienza (normative UNI/CEI 64-8).
-Descrivi solo ciò che è realmente visibile nelle foto o scritto dall'artigiano, segnala misure/dettagli mancanti nelle verifiche consigliate e indica in "materiali" solo prodotti reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa). Rispondi in italiano rispettando lo schema JSON.`;
+Descrivi solo ciò che è realmente visibile nelle foto o scritto dall'artigiano, segnala misure/dettagli mancanti nelle verifiche consigliate e indica in "materiali" solo prodotti reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
   }
 
   return `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8).
-Basati esclusivamente su ciò che è visibile nelle foto e nelle misure fornite, elenca eventuali dettagli tecnici da confermare in "noteTecniche" e inserisci in "materiali" solo prodotti commerciali reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa). Rispondi in italiano rispettando lo schema JSON.`;
+Basati esclusivamente su ciò che è visibile nelle foto e nelle misure fornite, elenca eventuali dettagli tecnici da confermare in "noteTecniche" e inserisci in "materiali" solo prodotti commerciali reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
 }
 
 async function callDirectGeminiRest(
@@ -297,10 +312,16 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
     }
 
     const parts: Array<Record<string, unknown>> = [];
-    const imgs = payload.images.slice(0, 5);
-    for (const img of imgs) {
+    const imgs = payload.images.slice(0, 8);
+    const isScan360 = Boolean(payload.isScan360) || imgs.length >= 4;
+    imgs.forEach((img, idx) => {
       const cleaned = stripDataUrlPrefix(img.dataBase64, img.mimeType);
       if (cleaned.base64) {
+        if (img.compassLabel) {
+          parts.push({ text: `Settore ${idx + 1}/${imgs.length}: ${img.compassLabel}` });
+        } else if (Number.isFinite(Number(img.angleDeg))) {
+          parts.push({ text: `Settore ${idx + 1}/${imgs.length}: ${Math.round(Number(img.angleDeg))}°` });
+        }
         parts.push({
           inlineData: {
             mimeType: cleaned.mimeType,
@@ -308,8 +329,8 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
           },
         });
       }
-    }
-    const wantFloorPlan = Boolean(payload.includeFloorPlan) || imgs.length >= 2;
+    });
+    const wantFloorPlan = Boolean(payload.includeFloorPlan) || isScan360 || imgs.length >= 2;
     const promptText = [
       `Modalità: ${payload.mode === 'diagnostica' ? 'Dottore dei Guasti' : 'Preventivo Sopralluogo'}.`,
       payload.tipoIntervento ? `Tipo intervento: ${payload.tipoIntervento}.` : '',
@@ -328,7 +349,7 @@ export async function analyzeWithGemini(payload: AnalyzeRequestPayload): Promise
 
     const rawRes = (await callDirectGeminiRest(
       directKey,
-      buildTechnicalDirectorSystemPrompt(fornitore, payload.mode),
+      buildTechnicalDirectorSystemPrompt(fornitore, payload.mode, isScan360),
       parts,
       ANALYZE_SCHEMA,
     )) as AnalyzeResponsePayload;

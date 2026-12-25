@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   SCAN_INTERVENTION_PRESETS,
+  applySectorClarification,
   computeFloorPlanMetrics,
   getInterventionPreset,
   normalizeFloorPlan,
@@ -124,4 +125,46 @@ test('renderFloorPlanSvgString outputs clean CAD SVG with dimensions and opening
   assert.ok(svgDark.includes('13.44 m²'));
   assert.ok(svgDark.includes('Cucina &lt;Test&gt;'));
   assert.ok(svgPrint.includes('#ffffff'));
+  assert.ok(svgDark.includes('Muro'));
+  assert.ok(svgDark.includes('Porta (arco)'));
+  assert.ok(svgDark.includes('<polygon'));
+  assert.ok(!svgPrint.includes('ANTEPRIMA GRATUITA'));
+
+  const svgWatermarked = renderFloorPlanSvgString(plan, 'print', { watermark: true });
+  assert.ok(svgWatermarked.includes('ANTEPRIMA GRATUITA'));
+  assert.ok(svgWatermarked.includes('SBLOCCA PDF HD CON EDILIX PRO'));
 });
+
+test('normalizeFloorPlan preserves ambiguitaSettore and applySectorClarification updates openings deterministically', () => {
+  const plan = normalizeFloorPlan({
+    roomName: 'Salone',
+    ceilingHeightMeters: 2.7,
+    walls: [
+      { id: 'A', lengthMeters: 4.5, openings: [] },
+      { id: 'B', lengthMeters: 3.5, openings: [{ type: 'window', widthMeters: 1.2, positionPct: 50 }] },
+      { id: 'C', lengthMeters: 4.5, openings: [] },
+      { id: 'D', lengthMeters: 3.5, openings: [] },
+    ],
+    ambiguitaSettore: {
+      wallId: 'B',
+      sectorLabel: 'Parete B (90° Est)',
+      question: 'Settore poco nitido: è presente un’apertura?',
+      options: ['Parete cieca', 'Finestra', 'Porta'],
+    },
+  })!;
+
+  assert.ok(plan.ambiguitaSettore);
+  assert.equal(plan.ambiguitaSettore?.wallId, 'B');
+  assert.equal(plan.ambiguitaSettore?.resolved, false);
+
+  const blindPlan = applySectorClarification(plan, 'B', 'Parete cieca');
+  assert.equal(blindPlan.walls.find((w) => w.id === 'B')?.openings.length, 0);
+  assert.equal(blindPlan.ambiguitaSettore?.resolved, true);
+
+  const withDoor = applySectorClarification(blindPlan, 'C', 'Porta ingresso');
+  assert.equal(withDoor.walls.find((w) => w.id === 'C')?.openings[0].type, 'door');
+
+  const withWindow = applySectorClarification(withDoor, 'D', 'Finestra balcone');
+  assert.equal(withWindow.walls.find((w) => w.id === 'D')?.openings[0].type, 'window');
+});
+

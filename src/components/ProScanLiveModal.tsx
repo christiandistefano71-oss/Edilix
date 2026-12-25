@@ -24,6 +24,7 @@ import type {
   ArHighlightBox,
   MaterialItem,
   PreferredSupplier,
+  Scan360CapturedFrame,
   ScanInterventionId,
   TechnicalFollowUpQuestion,
   TradeCategory,
@@ -53,6 +54,17 @@ import {
 } from '../utils/geminiPayload';
 import { runProScanStep } from '../utils/geminiClient';
 import { SCAN_INTERVENTION_PRESETS, getInterventionPreset } from '../utils/floorPlan';
+import {
+  SCAN_360_SECTORS,
+  SCAN_360_SECTOR_COUNT,
+  SCAN_360_SPEED_SPOKEN_WARNING,
+  SCAN_360_SPEED_WARNING_TEXT,
+  evaluateRotationSpeed,
+  getCompassLabelForAngle,
+  getSectorIndexForAngle,
+  normalizeDegrees,
+  requestDeviceOrientationPermission,
+} from '../utils/scan360';
 import { LaserScanOverlay } from './LaserScanOverlay';
 
 interface ProScanLiveModalProps {
@@ -67,10 +79,16 @@ interface ProScanLiveModalProps {
     categoria: TradeCategory;
     materiali: MaterialItem[];
     oreManodopera: number;
-    capturedFrames: Array<{ dataUrl: string; base64: string }>;
+    capturedFrames: Array<{
+      dataUrl: string;
+      base64: string;
+      angleDeg?: number;
+      compassLabel?: string;
+    }>;
     transcriptSummary: string;
     arTags: string[];
     tipoIntervento?: ScanInterventionId;
+    isScan360?: boolean;
   }) => Promise<void> | void;
 }
 
@@ -144,8 +162,12 @@ export function ProScanLiveModal({
   const [phase, setPhase] = useState<'briefing' | 'call'>('briefing');
   const [selectedIntervention, setSelectedIntervention] =
     useState<ScanInterventionId>('tinteggiatura');
-  const [guidedCapturedCount, setGuidedCapturedCount] = useState<number>(0);
-  const [isCapturingStep, setIsCapturingStep] = useState<boolean>(false);
+  const [sectorFrames, setSectorFrames] = useState<Record<number, Scan360CapturedFrame>>({});
+  const [currentHeadingDeg, setCurrentHeadingDeg] = useState<number>(0);
+  const [isTooFast, setIsTooFast] = useState<boolean>(false);
+  const [gyroPermissionState, setGyroPermissionState] = useState<
+    'idle' | 'granted' | 'denied' | 'unsupported'
+  >('idle');
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'starting' | 'live' | 'photo' | 'error'>(
     'idle',
   );
@@ -185,8 +207,12 @@ export function ProScanLiveModal({
   const [receiptItems, setReceiptItems] = useState<MaterialItem[]>([]);
   const [totalLaborHours, setTotalLaborHours] = useState<number>(0);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
-  const lastOrientationAlphaRef = useRef<number | null>(null);
-  const lastAutoCaptureAtRef = useRef<number>(0);
+  const initialAlphaRef = useRef<number | null>(null);
+  const lastOrientationSampleRef = useRef<{ alpha: number; ts: number } | null>(null);
+  const lastSpeedWarningAtRef = useRef<number>(0);
+  const speedClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sectorCapturingRef = useRef<Set<number>>(new Set());
+  const sectorFramesRef = useRef<Record<number, Scan360CapturedFrame>>({});
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -825,10 +851,19 @@ export function ProScanLiveModal({
     const canRecord = hasMediaRecorderSupport();
     setPhase('briefing');
     phaseRef.current = 'briefing';
-    setGuidedCapturedCount(0);
-    setIsCapturingStep(false);
-    lastOrientationAlphaRef.current = null;
-    lastAutoCaptureAtRef.current = 0;
+    setSectorFrames({});
+    sectorFramesRef.current = {};
+    sectorCapturingRef.current.clear();
+    setCurrentHeadingDeg(0);
+    setIsTooFast(false);
+    setGyroPermissionState('idle');
+    initialAlphaRef.current = null;
+    lastOrientationSampleRef.current = null;
+    lastSpeedWarningAtRef.current = 0;
+    if (speedClearTimerRef.current) {
+      clearTimeout(speedClearTimerRef.current);
+      speedClearTimerRef.current = null;
+    }
     setCameraStatus('idle');
     setCameraError(null);
     setStaticPhoto(null);
@@ -873,11 +908,18 @@ export function ProScanLiveModal({
   // 1. Initialize getUserMedia video-only rear camera in HD (1920x1080)
   // 2. Unlock speechSynthesis synchronously inside click event with greeting
   const handleUnlockAndStartCall = () => {
+    // Request iOS Safari DeviceOrientationEvent permission synchronously inside explicit click gesture
+    void requestDeviceOrientationPermission().then((status) => {
+      setGyroPermissionState(status);
+    });
+
     setPhase('call');
     phaseRef.current = 'call';
     setErrorNotice(null);
     setMicError(null);
-    setLastAiReply(PRO_SCAN_GREETING_IT);
+    setLastAiReply(
+      'Rilievo 360° attivo. Gira lentamente in senso orario al centro della stanza: acquisirò automaticamente ogni parete.',
+    );
 
     const canRecord = hasMediaRecorderSupport();
     setAudioSupported(canRecord);
@@ -886,7 +928,9 @@ export function ProScanLiveModal({
     void startLiveCamera();
 
     if (isAudioReplyOnRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      speakItalian(PRO_SCAN_GREETING_IT);
+      speakItalian(
+        'Rilievo a 360 gradi attivo. Gira lentamente in senso orario al centro della stanza.',
+      );
     }
   };
 
@@ -995,13 +1039,46 @@ export function ProScanLiveModal({
     const activePreset = getInterventionPreset(selectedIntervention);
     setIsFinalizing(true);
     try {
-      let framesToUse = capturedFrames.slice(0, 5);
+      // Order 360° sector keyframes strictly clockwise (0° Nord -> 315° Nord-Ovest)
+      const ordered360Frames = Object.values(sectorFramesRef.current)
+        .sort((a, b) => a.angleDeg - b.angleDeg)
+        .slice(0, SCAN_360_SECTOR_COUNT);
+
+      let framesToUse: Array<{
+        dataUrl: string;
+        base64: string;
+        angleDeg?: number;
+        compassLabel?: string;
+      }> =
+        ordered360Frames.length > 0
+          ? ordered360Frames.map((f) => ({
+              dataUrl: f.dataUrl,
+              base64: f.base64,
+              angleDeg: f.angleDeg,
+              compassLabel: f.compassLabel,
+            }))
+          : capturedFrames.slice(0, 8);
+
       if (framesToUse.length === 0 && (cameraStatus === 'live' || cameraStatus === 'photo')) {
         const snap = await captureCompressedFrame();
         if (snap && snap.isUsable) {
-          framesToUse = [{ dataUrl: snap.dataUrl, base64: snap.base64 }];
+          framesToUse = [
+            {
+              dataUrl: snap.dataUrl,
+              base64: snap.base64,
+              angleDeg: 0,
+              compassLabel: '0° Nord',
+            },
+          ];
         }
       }
+
+      const sectorsNote =
+        ordered360Frames.length > 0
+          ? `Rilievo 360° acquisito (${ordered360Frames.length}/8 settori): ${ordered360Frames
+              .map((f) => f.compassLabel)
+              .join(', ')}.`
+          : '';
 
       await onCompleteCall({
         titolo: detectedElementName || activePreset.label,
@@ -1009,9 +1086,10 @@ export function ProScanLiveModal({
         materiali: receiptItems,
         oreManodopera: totalLaborHours > 0 ? totalLaborHours : 0,
         capturedFrames: framesToUse,
-        transcriptSummary: transcriptHistory.join('\n'),
+        transcriptSummary: [transcriptHistory.join('\n'), sectorsNote].filter(Boolean).join('\n'),
         arTags: arBoxes.map((b) => b.label),
         tipoIntervento: selectedIntervention,
+        isScan360: true,
       });
     } catch (err) {
       const msg =
@@ -1027,67 +1105,128 @@ export function ProScanLiveModal({
     () => getInterventionPreset(selectedIntervention),
     [selectedIntervention],
   );
-  const coveragePct = useMemo(
-    () => Math.min(100, guidedCapturedCount * 25),
-    [guidedCapturedCount],
+  const capturedSectorIndices = useMemo(
+    () => Object.keys(sectorFrames).map((k) => Number(k)),
+    [sectorFrames],
   );
 
-  const handleCaptureGuidedStep = useCallback(async () => {
-    if (isCapturingStep || (cameraStatus !== 'live' && cameraStatus !== 'photo')) return;
-    setIsCapturingStep(true);
-    try {
-      const frame = await captureCompressedFrame();
-      if (frame && frame.isUsable) {
-        setCapturedFrames((prev) => [
-          { dataUrl: frame.dataUrl, base64: frame.base64 },
-          ...prev.slice(0, 4),
-        ]);
-        const nextCount = Math.min(4, guidedCapturedCount + 1);
-        setGuidedCapturedCount(nextCount);
-        const stepInfo = activePreset.steps[Math.min(activePreset.steps.length - 1, guidedCapturedCount)];
-        setTranscriptHistory((prev) => [
-          ...prev,
-          `Scansione ${stepInfo.step}/4 (${stepInfo.shortLabel}) acquisita.`,
-        ]);
-        if (nextCount < 4) {
-          const nextStep = activePreset.steps[nextCount];
-          setLastAiReply(`Lato ${nextCount}/4 salvato. ${nextStep.instruction}.`);
-        } else {
-          setLastAiReply(
-            'Copertura stanza 100% completata! Premi Preventivo per generare la planimetria 2D quotata e la distinta materiali.',
-          );
-        }
-      } else if (frame && !frame.isUsable) {
-        setLowVisibilityWarning(LOW_VISIBILITY_MESSAGE);
-      }
-    } finally {
-      setIsCapturingStep(false);
-    }
-  }, [activePreset, cameraStatus, captureCompressedFrame, guidedCapturedCount, isCapturingStep]);
-
-  // Subtle automatic wall keyframe capture when rotating the phone >= 42° during live video
-  useEffect(() => {
-    if (!isOpen || phase !== 'call' || cameraStatus !== 'live' || guidedCapturedCount >= 4) {
-      return;
-    }
-    const onOrientation = (ev: DeviceOrientationEvent) => {
-      if (typeof ev.alpha !== 'number' || !Number.isFinite(ev.alpha)) return;
-      if (lastOrientationAlphaRef.current === null) {
-        lastOrientationAlphaRef.current = ev.alpha;
+  // Silent background auto-capture of a single 45° sector frame (no manual click)
+  const autoCaptureSector = useCallback(
+    async (sectorIndex: number, angleDeg: number) => {
+      if (
+        sectorIndex < 0 ||
+        sectorIndex >= SCAN_360_SECTOR_COUNT ||
+        sectorFramesRef.current[sectorIndex] ||
+        sectorCapturingRef.current.has(sectorIndex)
+      ) {
         return;
       }
-      const rawDiff = Math.abs(ev.alpha - lastOrientationAlphaRef.current);
-      const angleDiff = Math.min(rawDiff, 360 - rawDiff);
+      sectorCapturingRef.current.add(sectorIndex);
+      try {
+        const frame = await captureCompressedFrame();
+        if (frame && frame.isUsable) {
+          const compassLabel =
+            SCAN_360_SECTORS[sectorIndex]?.compassLabel ?? getCompassLabelForAngle(angleDeg);
+          const entry: Scan360CapturedFrame = {
+            sectorIndex,
+            angleDeg: SCAN_360_SECTORS[sectorIndex]?.angleDeg ?? Math.round(angleDeg),
+            compassLabel,
+            dataUrl: frame.dataUrl,
+            base64: frame.base64,
+          };
+          const nextMap = { ...sectorFramesRef.current, [sectorIndex]: entry };
+          sectorFramesRef.current = nextMap;
+          setSectorFrames(nextMap);
+          setCapturedFrames((prev) => [
+            { dataUrl: frame.dataUrl, base64: frame.base64 },
+            ...prev.slice(0, 7),
+          ]);
+          const count = Object.keys(nextMap).length;
+          if (count >= SCAN_360_SECTOR_COUNT) {
+            setLastAiReply(
+              'Giro 360° completato! Premi Preventivo per generare la planimetria architettonica senza duplicazioni.',
+            );
+            if (isAudioReplyOnRef.current) {
+              speakItalian('Giro 360 gradi completato! Premi Preventivo per aprire la planimetria.');
+            }
+          }
+        }
+      } finally {
+        sectorCapturingRef.current.delete(sectorIndex);
+      }
+    },
+    [captureCompressedFrame, speakItalian],
+  );
+
+  // Auto-capture initial sector (0° Nord) once live video or photo is ready
+  useEffect(() => {
+    if (!isOpen || phase !== 'call') return;
+    if (cameraStatus !== 'live' && cameraStatus !== 'photo') return;
+    if (Object.keys(sectorFramesRef.current).length > 0) return;
+    const t = setTimeout(() => {
+      void autoCaptureSector(0, 0);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [autoCaptureSector, cameraStatus, isOpen, phase]);
+
+  // Continuous 360° gyroscope listener (DeviceOrientationEvent) with speed warning & auto-capture every 45°
+  useEffect(() => {
+    if (!isOpen || phase !== 'call') return;
+    if (cameraStatus !== 'live' && cameraStatus !== 'photo') return;
+
+    const onOrientation = (ev: DeviceOrientationEvent) => {
+      if (typeof ev.alpha !== 'number' || !Number.isFinite(ev.alpha)) return;
       const now = Date.now();
-      if (angleDiff >= 42 && now - lastAutoCaptureAtRef.current > 2400) {
-        lastOrientationAlphaRef.current = ev.alpha;
-        lastAutoCaptureAtRef.current = now;
-        void handleCaptureGuidedStep();
+
+      if (initialAlphaRef.current === null) {
+        initialAlphaRef.current = ev.alpha;
+        lastOrientationSampleRef.current = { alpha: ev.alpha, ts: now };
+        setCurrentHeadingDeg(0);
+        void autoCaptureSector(0, 0);
+        return;
+      }
+
+      // Clockwise heading relative to starting orientation (0° -> 360°)
+      const relHeading = normalizeDegrees(initialAlphaRef.current - ev.alpha);
+      setCurrentHeadingDeg(Math.round(relHeading));
+
+      const prevSample = lastOrientationSampleRef.current;
+      if (prevSample) {
+        const elapsedMs = now - prevSample.ts;
+        if (elapsedMs >= 120) {
+          const speed = evaluateRotationSpeed(prevSample.alpha, ev.alpha, elapsedMs);
+          lastOrientationSampleRef.current = { alpha: ev.alpha, ts: now };
+          if (speed.isTooFast) {
+            setIsTooFast(true);
+            setLastAiReply(SCAN_360_SPEED_WARNING_TEXT);
+            if (speedClearTimerRef.current) clearTimeout(speedClearTimerRef.current);
+            speedClearTimerRef.current = setTimeout(() => {
+              setIsTooFast(false);
+            }, 2200);
+            if (now - lastSpeedWarningAtRef.current > 4500) {
+              lastSpeedWarningAtRef.current = now;
+              if (isAudioReplyOnRef.current) {
+                speakItalian(SCAN_360_SPEED_SPOKEN_WARNING);
+              }
+            }
+            return;
+          }
+        }
+      } else {
+        lastOrientationSampleRef.current = { alpha: ev.alpha, ts: now };
+      }
+
+      const sectorIdx = getSectorIndexForAngle(relHeading);
+      if (!sectorFramesRef.current[sectorIdx]) {
+        void autoCaptureSector(sectorIdx, relHeading);
       }
     };
+
     window.addEventListener('deviceorientation', onOrientation);
-    return () => window.removeEventListener('deviceorientation', onOrientation);
-  }, [cameraStatus, guidedCapturedCount, handleCaptureGuidedStep, isOpen, phase]);
+    return () => {
+      window.removeEventListener('deviceorientation', onOrientation);
+    };
+  }, [autoCaptureSector, cameraStatus, isOpen, phase, speakItalian]);
 
   const liveTotalMaterials = useMemo(() => {
     const net = receiptItems.reduce((acc, i) => acc + i.quantita * i.prezzoUnitario, 0);
@@ -1244,7 +1383,7 @@ export function ProScanLiveModal({
                 className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-2xl bg-amber-500 px-6 py-3 text-sm font-bold text-zinc-950 shadow-[0_0_0_1px_rgba(255,255,255,0.18)_inset] transition-transform duration-75 hover:bg-amber-400 active:scale-95"
               >
                 <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Avvia Scansione Guidata</span>
+                <span>AVVIA RILIEVO 360°</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -1373,11 +1512,10 @@ export function ProScanLiveModal({
                 <LaserScanOverlay
                   active={!isDrawerExpanded}
                   interventionLabel={activePreset.shortLabel}
-                  steps={activePreset.steps}
-                  capturedCount={guidedCapturedCount}
-                  coveragePct={coveragePct}
-                  isCapturing={isCapturingStep}
-                  onCaptureStep={() => void handleCaptureGuidedStep()}
+                  capturedSectorIndices={capturedSectorIndices}
+                  currentHeadingDeg={currentHeadingDeg}
+                  isTooFast={isTooFast}
+                  gyroPermissionState={gyroPermissionState}
                 />
 
                 {pendingTapMarker && (

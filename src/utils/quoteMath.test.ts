@@ -11,6 +11,8 @@ import {
   shouldTriggerPaywall,
   canStartProScan,
   getProScanTrialsRemaining,
+  canStart360Scan,
+  getScan360Remaining,
   formatWhatsAppMessage,
   formatSupplierOrderMessage,
   formatPassportSummary,
@@ -67,6 +69,15 @@ test('PRO SCAN trial gating grants 2 free trials then requires Pro', () => {
   assert.equal(getProScanTrialsRemaining(2, false), 0);
   assert.equal(canStartProScan(2, false), false);
   assert.equal(canStartProScan(5, true), true);
+});
+
+test('360° scan conversion funnel grants 1 free complete scan then requires Pro', () => {
+  assert.equal(getScan360Remaining(0, false), 1);
+  assert.equal(canStart360Scan(0, false), true);
+  assert.equal(getScan360Remaining(1, false), 0);
+  assert.equal(canStart360Scan(1, false), false);
+  assert.equal(canStart360Scan(3, true), true);
+  assert.equal(getScan360Remaining(3, true), Infinity);
 });
 
 test('shouldTriggerPaywall blocks on 4th quote attempt unless user is Pro', () => {

@@ -21,6 +21,7 @@ export interface ExportQuotePdfParams {
   companySignatureDataUrl?: string;
   fiscalRegime?: FiscalRegime;
   customSupplierName?: string;
+  watermarkFloorPlan?: boolean;
 }
 
 interface NormalizedPdfImage {
@@ -71,10 +72,11 @@ async function normalizeImageForPdf(
 
 async function rasterizeFloorPlanForPdf(
   plan: FloorPlan2D,
+  watermark = false,
 ): Promise<NormalizedPdfImage | null> {
   if (typeof document === 'undefined') return null;
   return new Promise((resolve) => {
-    const svgString = renderFloorPlanSvgString(plan, 'print');
+    const svgString = renderFloorPlanSvgString(plan, 'print', { watermark });
     const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
     const img = new Image();
     img.onload = () => {
@@ -127,6 +129,7 @@ export async function generateQuotePdfBlob(
     companySignatureDataUrl,
     fiscalRegime,
     customSupplierName,
+    watermarkFloorPlan = false,
   } = params;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -311,9 +314,9 @@ export async function generateQuotePdfBlob(
     }
   }
 
-  // Quoted 2D Floor Plan (when available from PRO SCAN)
+  // Quoted Architectural 2D Floor Plan (when available from PRO SCAN)
   if (quote.planimetria) {
-    const planImg = await rasterizeFloorPlanForPdf(quote.planimetria);
+    const planImg = await rasterizeFloorPlanForPdf(quote.planimetria, watermarkFloorPlan);
     if (planImg) {
       const drawW = Math.min(contentWidth, 148);
       const drawH = (drawW * planImg.height) / Math.max(1, planImg.width);

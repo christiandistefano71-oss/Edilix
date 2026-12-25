@@ -10,6 +10,7 @@ import type {
 
 export const FREE_QUOTE_LIMIT = 3;
 export const PRO_SCAN_FREE_TRIALS = 2;
+export const SCAN_360_FREE_TRIALS = 1;
 export const PRO_PRICE_EUR_MONTH = 39;
 
 export const VALID_PRO_CODES = ['EDILIXPRO2026', 'EDILIX-VIP', 'FORGEPRO2026', 'ARTIGIANOPRO', 'CANTIEREPRO', 'FORGE-VIP'];
@@ -125,6 +126,16 @@ export function getProScanTrialsRemaining(proScanTrialsUsed: number, isPro: bool
 export function canStartProScan(proScanTrialsUsed: number, isPro: boolean): boolean {
   if (isPro) return true;
   return proScanTrialsUsed < PRO_SCAN_FREE_TRIALS;
+}
+
+export function getScan360Remaining(scan360Used = 0, isPro = false): number {
+  if (isPro) return Infinity;
+  return Math.max(0, SCAN_360_FREE_TRIALS - sanitizePositiveNumber(scan360Used, 0));
+}
+
+export function canStart360Scan(scan360Used = 0, isPro = false): boolean {
+  if (isPro) return true;
+  return sanitizePositiveNumber(scan360Used, 0) < SCAN_360_FREE_TRIALS;
 }
 
 export function formatEuro(amount: number): string {

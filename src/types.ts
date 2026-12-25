@@ -64,6 +64,14 @@ export interface FloorPlanWall {
   openings: FloorPlanOpening[];
 }
 
+export interface FloorPlanAmbiguity {
+  wallId: 'A' | 'B' | 'C' | 'D';
+  sectorLabel: string;
+  question: string;
+  options: string[];
+  resolved?: boolean;
+}
+
 export interface FloorPlan2D {
   roomName: string;
   walls: FloorPlanWall[];
@@ -72,6 +80,15 @@ export interface FloorPlan2D {
   wallSurfaceMq: number;
   ceilingHeightMeters: number;
   notes?: string;
+  ambiguitaSettore?: FloorPlanAmbiguity;
+}
+
+export interface Scan360CapturedFrame {
+  sectorIndex: number;
+  angleDeg: number;
+  compassLabel: string;
+  dataUrl: string;
+  base64: string;
 }
 
 export interface QuoteRecord {
@@ -120,6 +137,7 @@ export interface QuoteTotals {
 export interface AppUsageState {
   freeQuotesGenerated: number;
   proScanTrialsUsed: number;
+  scan360Used?: number;
   pdfsExportedCount?: number;
   isPro: boolean;
   onboardingCompleted: boolean;
@@ -153,9 +171,12 @@ export interface AnalyzeRequestPayload {
   clienteIndirizzo?: string;
   tipoIntervento?: ScanInterventionId;
   includeFloorPlan?: boolean;
+  isScan360?: boolean;
   images: Array<{
     mimeType: string;
     dataBase64: string;
+    angleDeg?: number;
+    compassLabel?: string;
   }>;
 }
 

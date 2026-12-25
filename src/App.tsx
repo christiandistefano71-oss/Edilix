@@ -11,6 +11,7 @@ import type {
 } from './types';
 import {
   calculateHoursSaved,
+  canStart360Scan,
   canStartProScan,
   generateQuoteNumber,
   getDefaultVatForRegime,
@@ -31,7 +32,7 @@ import { NewAnalysisView } from './components/NewAnalysisView';
 import { QuoteResultView } from './components/QuoteResultView';
 import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
-import { PaywallModal } from './components/PaywallModal';
+import { PaywallModal, type PaywallReason } from './components/PaywallModal';
 import { SplashScreen } from './components/SplashScreen';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { ProScanLiveModal } from './components/ProScanLiveModal';
@@ -59,7 +60,7 @@ export default function App() {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [paywallReason, setPaywallReason] = useState<'quotes' | 'pro_scan' | 'upgrade' | null>(null);
+  const [paywallReason, setPaywallReason] = useState<PaywallReason | null>(null);
   const [isProScanOpen, setIsProScanOpen] = useState(false);
   const [proScanConfig, setProScanConfig] = useState<{
     categoria: TradeCategory;
@@ -97,6 +98,10 @@ export default function App() {
     markupPct = usageState.defaultMarkupPct,
     hourlyRate = usageState.defaultHourlyRate,
   ) => {
+    if (!canStart360Scan(usageState.scan360Used ?? 0, usageState.isPro)) {
+      setPaywallReason('scan_360');
+      return;
+    }
     if (!canStartProScan(usageState.proScanTrialsUsed, usageState.isPro)) {
       setPaywallReason('pro_scan');
       return;
@@ -110,15 +115,21 @@ export default function App() {
     categoria: TradeCategory;
     materiali: MaterialItem[];
     oreManodopera: number;
-    capturedFrames: Array<{ dataUrl: string; base64: string }>;
+    capturedFrames: Array<{
+      dataUrl: string;
+      base64: string;
+      angleDeg?: number;
+      compassLabel?: string;
+    }>;
     transcriptSummary: string;
     arTags: string[];
     tipoIntervento?: ScanInterventionId;
+    isScan360?: boolean;
   }) => {
     setAnalysisError(null);
     const nowIso = new Date().toISOString();
     const newId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const framesToSend = result.capturedFrames.slice(0, 5);
+    const framesToSend = result.capturedFrames.slice(0, 8);
     const arNote = result.arTags.length > 0 ? `Tag AR selezionati: ${result.arTags.join(', ')}.` : '';
     const liveReceiptNote =
       result.materiali.length > 0
@@ -153,11 +164,14 @@ export default function App() {
         fornitorePreferito: usageState.preferredSupplier,
         tipoIntervento: result.tipoIntervento,
         includeFloorPlan: true,
+        isScan360: Boolean(result.isScan360),
         images: framesToSend.map((frame) => {
           const cleaned = stripDataUrlPrefix(frame.base64 || frame.dataUrl, 'image/jpeg');
           return {
             mimeType: cleaned.mimeType,
             dataBase64: cleaned.base64,
+            angleDeg: frame.angleDeg,
+            compassLabel: frame.compassLabel,
           };
         }),
       };
@@ -228,6 +242,9 @@ export default function App() {
       proScanTrialsUsed: usageState.isPro
         ? usageState.proScanTrialsUsed
         : usageState.proScanTrialsUsed + 1,
+      scan360Used: usageState.isPro
+        ? (usageState.scan360Used ?? 0)
+        : (usageState.scan360Used ?? 0) + 1,
     };
     setUsageState(nextUsage);
     saveUsageState(nextUsage);
@@ -521,6 +538,8 @@ export default function App() {
               onUpdateQuote={handleUpdateQuote}
               onBackToNew={() => setActiveTab('nuovo')}
               onPdfExported={handlePdfExported}
+              isPro={usageState.isPro}
+              onRequestUpgrade={(reason) => setPaywallReason(reason)}
             />
           )}
 
