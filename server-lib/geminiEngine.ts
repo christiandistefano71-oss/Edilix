@@ -158,6 +158,36 @@ export const ANALYSIS_RESPONSE_SCHEMA = {
           },
           required: ['wallId', 'sectorLabel', 'question', 'options'],
         },
+        mepPoints: {
+          type: 'array',
+          description: 'Punti impiantistici e strutturali realmente visibili (scatolette elettriche, punti acqua, pilastri, termosifoni, quadri elettrici) senza duplicati.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              type: { type: 'string', description: 'Uno tra: scatoletta, punto_acqua, pilastro, termosifone, quadro_elettrico.' },
+              label: { type: 'string', description: 'Descrizione breve es. Scatoletta 503, Punto acqua lavabo.' },
+              wallId: { type: 'string', description: 'Una tra: A, B, C, D.' },
+              positionPct: { type: 'number', description: 'Posizione lungo la parete da 10 a 90.' },
+            },
+            required: ['id', 'type', 'label'],
+          },
+        },
+        rooms: {
+          type: 'array',
+          description: 'Riepilogo sintetico multi-stanza se sono stati acquisiti più ambienti (es. Soggiorno, Cucina, Bagno).',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              areaMq: { type: 'number' },
+              perimeterMl: { type: 'number' },
+              ceilingHeightMeters: { type: 'number' },
+              notes: { type: 'string' },
+            },
+            required: ['name', 'areaMq'],
+          },
+        },
       },
       required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
@@ -250,10 +280,11 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
     Number.isFinite(Number(body.tariffaOraria)) && Number(body.tariffaOraria) > 0
       ? Number(body.tariffaOraria)
       : 45;
-  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 8) : [];
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 12) : [];
   const isScan360 = Boolean(body.isScan360);
   const includeFloorPlan = Boolean(body.includeFloorPlan) || isScan360 || rawImages.length >= 2;
   const tipoIntervento = typeof body.tipoIntervento === 'string' ? body.tipoIntervento.trim() : '';
+  const userType = body.userType === 'privato' ? 'privato' : 'professionista';
 
   if (!descrizione && rawImages.length === 0) {
     throw new GeminiEngineError(
@@ -264,23 +295,31 @@ export async function runAnalyzeWithGemini(body: Record<string, unknown>) {
 
   const ai = createGeminiClient();
 
-  const antiDuplicationRule = isScan360 || rawImages.length >= 4
-    ? `\n6. REGOLA FERREA ANTI-DUPLICAZIONE 360°: I fotogrammi rappresentano una rotazione continua a 360° ordinata in senso orario per gradi. Unisci le pareti adiacenti in un unico perimetro chiuso coerente: se una porta o una finestra compare sul bordo destro di un fotogramma e sul bordo sinistro del fotogramma successivo, si tratta della STESSA identica porta/finestra — NON duplicarla mai! Inoltre, se un settore appare sfocato, buio o incompleto, valorizza "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide cliccabili (es. "Parete cieca", "C'è una finestra", "C'è una porta").`
+  const spatialMemoryRule = isScan360 || rawImages.length >= 3
+    ? `\n6. MEMORIA SPAZIALE CONTINUA (ANTI-SPECCHIO & UNIONE PASSAGGI):
+   - FILTRO ANTI-SPECCHIO: Riconosci e scarta riflessi in specchi, ante lucide o vetrate; NON creare mai stanze o porte duplicate dai riflessi.
+   - MEMORIA DI PASSAGGIO: I fotogrammi seguono una sequenza ordinata per stanza e angolo giroscopico. Se l'utente ripassa su una parete, porta, finestra, scatoletta elettrica, punto acqua, pilastro o termosifone già visto, UNISCI le rilevazioni senza mai duplicarle sulla piantina SVG o nella lista "mepPoints".
+   - Se più stanze sono presenti, compila "planimetria.rooms" con la superficie stimata di ciascun ambiente. Se un settore è sfocato o incompleto, valorizza "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide.`
     : '';
 
   const floorPlanRule = includeFloorPlan
-    ? `\n5. PLANIMETRIA 2D QUOTATA OBBLIGATORIA: dai fotogrammi delle pareti e dalle note vocali ricostruisci il campo "planimetria" con le 4 pareti A-B-C-D in senso orario, lunghezze stimate in metri coerenti con un ambiente reale, porte/finestre individuate e altezza soffitto. Calcola la quantità dei "materiali" esattamente sui metri quadri/lineari derivati da quella planimetria!${antiDuplicationRule}`
+    ? `\n5. PLANIMETRIA 2D QUOTATA & IMPIANTI: ricostruisci "planimetria" con le 4 pareti A-B-C-D in senso orario, lunghezze reali stimate in metri, porte/finestre, altezza soffitto e "mepPoints" (scatolette, punti acqua, pilastri, termosifoni realmente visibili). Calcola le quantità dei "materiali" esattamente sui metri quadri/lineari derivati da quella planimetria!${spatialMemoryRule}`
     : '';
+
+  const personaTone =
+    userType === 'privato'
+      ? 'L’utente è un PRIVATO che ristruttura casa: usa prezzi di mercato chiari e trasparenti senza tecnicismi inutili, mantenendo il tono deciso, autorevole e concreto da Direttore Lavori senior.'
+      : 'L’utente è un PROFESSIONISTA/ARTIGIANO: usa tono deciso, autorevole e concreto da Direttore Lavori senior con riferimenti commerciali netti.';
 
   const systemInstruction =
     mode === 'diagnostica'
-      ? `Sei il "Dottore dei Guasti" di EDILIX, perito tecnico italiano (normative UNI 9182 / UNI EN 12056 / CEI 64-8).
+      ? `Sei il "Dottore dei Guasti" di EDILIX, Direttore Lavori senior italiano con 30 anni di cantiere (normative UNI 9182 / UNI EN 12056 / CEI 64-8). ${personaTone}
 REGOLE OBBLIGATORIE:
 1. DESCRIVI SOLO CIÒ CHE È VISIBILMENTE PRESENTE NELLE FOTO o esplicitamente scritto dall'utente. NON inventare guasti, componenti o materiali non visibili.
 2. Se nella foto mancano misure, diametri o dettagli per una stima sicura, segnalalo chiaramente come domanda tecnica dentro "noteTecniche" e "verificheConsigliate".
 3. Inserisci in "materiali" SOLO i componenti reali effettivamente riconosciuti o richiesti, con nomi commerciali cercabili su ${fornitorePreferito} e prezzi netti medi italiani in Euro (IVA esclusa, senza ricarico).
 4. Rispondi esclusivamente in italiano rispettando lo schema JSON.${floorPlanRule}`
-      : `Sei il "Capo Cantiere Esperto" di EDILIX, perito preventivista italiano (normative UNI / CEI 64-8).
+      : `Sei il Direttore Lavori senior di EDILIX, perito edile e impiantistico italiano (normative UNI / CEI 64-8). ${personaTone}
 REGOLE OBBLIGATORIE:
 1. DESCRIVI SOLO CIÒ CHE È VISIBILMENTE PRESENTE NELLE FOTO o esplicitamente scritto dall'utente. NON inventare componenti o lavori non giustificati dall'immagine/testo.
 2. Se mancano misure, diametri o tipologie di supporto, elenca le domande tecniche esatte da chiarire in "noteTecniche".
@@ -318,18 +357,23 @@ REGOLE OBBLIGATORIE:
         mimeType?: string;
         angleDeg?: number;
         compassLabel?: string;
+        roomName?: string;
       };
       const cleaned = stripDataUrlPrefix(candidate.dataBase64, candidate.mimeType || 'image/jpeg');
       if (cleaned.base64.length > 0) {
+        const roomPrefix =
+          typeof candidate.roomName === 'string' && candidate.roomName.trim()
+            ? `[${candidate.roomName.trim()}] `
+            : '';
         if (typeof candidate.compassLabel === 'string' && candidate.compassLabel.trim()) {
           inputBlocks.push({
             type: 'text',
-            text: `Settore ${idx + 1}/${rawImages.length}: ${candidate.compassLabel.trim()}`,
+            text: `${roomPrefix}Fotogramma ${idx + 1}/${rawImages.length}: ${candidate.compassLabel.trim()}`,
           });
         } else if (Number.isFinite(Number(candidate.angleDeg))) {
           inputBlocks.push({
             type: 'text',
-            text: `Settore ${idx + 1}/${rawImages.length}: ${Math.round(Number(candidate.angleDeg))}°`,
+            text: `${roomPrefix}Fotogramma ${idx + 1}/${rawImages.length}: ${Math.round(Number(candidate.angleDeg))}°`,
           });
         }
         inputBlocks.push({

@@ -100,17 +100,84 @@ export function getScan360CoveragePct(capturedSectorsCount: number): number {
   return Math.min(100, Math.round((Math.max(0, capturedSectorsCount) / SCAN_360_SECTOR_COUNT) * 100));
 }
 
+export const ROOM_PRESET_NAMES = [
+  'Soggiorno',
+  'Cucina',
+  'Bagno',
+  'Camera',
+  'Corridoio',
+  'Ingresso',
+  'Studio',
+  'Ripostiglio',
+];
+
+export function getNextSuggestedRoomName(existingRoomNames: string[]): string {
+  const used = new Set(existingRoomNames.map((n) => n.trim().toLowerCase()));
+  const next = ROOM_PRESET_NAMES.find((name) => !used.has(name.toLowerCase()));
+  if (next) return next;
+  return `Stanza ${existingRoomNames.length + 1}`;
+}
+
+export function getSpatialScanGuidanceText(
+  roomName: string,
+  capturedCount: number,
+  totalRooms: number,
+  isTooFast: boolean,
+): string {
+  if (isTooFast) return SCAN_360_SPEED_WARNING_TEXT;
+  if (capturedCount === 0) {
+    return `Inquadra con calma ${roomName} e ruota lungo le pareti. Premi "Aggiungi Stanza" per cambiare ambiente.`;
+  }
+  return `${roomName}: ${capturedCount} ${capturedCount === 1 ? 'fotogramma' : 'fotogrammi'} in memoria (${totalRooms} ${totalRooms === 1 ? 'stanza' : 'stanze'}). Anti-specchio e unione passaggi attivi.`;
+}
+
+export interface SpatialFeatureObservation {
+  type: string;
+  label?: string;
+  wallId?: string;
+  angleDeg?: number;
+  isMirrorReflection?: boolean;
+}
+
 /**
- * Estimates live wall length label displayed on the Apple Measure-style AR overlay
- * as sectors accumulate during a 360° sweep (purely visual preview before Gemini analysis).
+ * Deterministic spatial pass-through & anti-mirror deduplication helper.
+ * Drops mirror reflections and merges repeated detections of the same wall/opening/MEP
+ * element within a 28° angular window so revisiting an area never duplicates it.
  */
+export function deduplicateSpatialFeatures<T extends SpatialFeatureObservation>(
+  observations: T[],
+  mergeWindowDeg = 28,
+): T[] {
+  const kept: T[] = [];
+  for (const obs of observations) {
+    if (obs.isMirrorReflection) continue;
+    const normType = (obs.type || '').trim().toLowerCase();
+    const normLabel = (obs.label || '').trim().toLowerCase();
+    const isDuplicate = kept.some((existing) => {
+      if ((existing.type || '').trim().toLowerCase() !== normType) return false;
+      if (obs.wallId && existing.wallId && obs.wallId !== existing.wallId) return false;
+      if (normLabel && existing.label && existing.label.trim().toLowerCase() !== normLabel) {
+        return false;
+      }
+      if (typeof obs.angleDeg === 'number' && typeof existing.angleDeg === 'number') {
+        return Math.abs(shortestAngleDelta(existing.angleDeg, obs.angleDeg)) <= mergeWindowDeg;
+      }
+      return Boolean(obs.wallId && existing.wallId && obs.wallId === existing.wallId);
+    });
+    if (!isDuplicate) {
+      kept.push(obs);
+    }
+  }
+  return kept;
+}
+
 export function getEstimatedWallPreviewLabel(wallNumber: number, capturedSectorsCount: number): string {
   const defaults = ['~3.80m', '~3.40m', '~3.80m', '~3.40m'];
   const idx = Math.max(0, Math.min(defaults.length - 1, wallNumber - 1));
   if (capturedSectorsCount >= wallNumber * 2) {
     return `Parete ${wallNumber}: ${defaults[idx]}`;
   }
-  return `Parete ${wallNumber}: rilievo...`;
+  return `Parete ${wallNumber}: acquisizione...`;
 }
 
 /**

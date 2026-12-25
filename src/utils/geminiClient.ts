@@ -87,6 +87,34 @@ const ANALYZE_SCHEMA = {
           },
           required: ['wallId', 'sectorLabel', 'question', 'options'],
         },
+        mepPoints: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              id: { type: 'STRING' },
+              type: { type: 'STRING' },
+              label: { type: 'STRING' },
+              wallId: { type: 'STRING' },
+              positionPct: { type: 'NUMBER' },
+            },
+            required: ['id', 'type', 'label'],
+          },
+        },
+        rooms: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              name: { type: 'STRING' },
+              areaMq: { type: 'NUMBER' },
+              perimeterMl: { type: 'NUMBER' },
+              ceilingHeightMeters: { type: 'NUMBER' },
+              notes: { type: 'STRING' },
+            },
+            required: ['name', 'areaMq'],
+          },
+        },
       },
       required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
@@ -182,16 +210,16 @@ REGOLE FERREE:
   }
 
   const antiDup = isScan360
-    ? ` REGOLA FERREA ANTI-DUPLICAZIONE 360°: I fotogrammi rappresentano una rotazione continua a 360° ordinata in senso orario per gradi. Unisci le pareti adiacenti in un unico perimetro chiuso coerente: se una porta o una finestra compare sul bordo destro di un fotogramma e sul bordo sinistro del fotogramma successivo, si tratta della STESSA identica porta/finestra — NON duplicarla mai! Se un settore appare sfocato o incompleto, valorizza "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide.`
+    ? ` MEMORIA SPAZIALE CONTINUA: applica Filtro Anti-Specchio (ignora riflessi in specchi o vetrate per non creare stanze doppie) e Memoria di Passaggio (se l’utente ripassa su pareti, porte, finestre, scatolette elettriche, punti acqua, pilastri o termosifoni già mappati, unisci senza mai duplicare in "mepPoints" o SVG). Se presenti più ambienti, valorizza "planimetria.rooms". Se un settore è sfocato o incompleto, valorizza "planimetria.ambiguitaSettore".`
     : '';
 
   if (mode === 'diagnostica') {
-    return `Sei il "Dottore dei Guasti", Direttore Tecnico Edile e Impiantistico italiano con 30 anni di esperienza (normative UNI/CEI 64-8).
-Descrivi solo ciò che è realmente visibile nelle foto o scritto dall'artigiano, segnala misure/dettagli mancanti nelle verifiche consigliate e indica in "materiali" solo prodotti reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
+    return `Sei il "Dottore dei Guasti", Direttore Lavori senior italiano con 30 anni di esperienza (normative UNI/CEI 64-8): tono deciso, autorevole e concreto.
+Descrivi solo ciò che è realmente visibile nelle foto o scritto dall'utente, segnala misure/dettagli mancanti nelle verifiche consigliate e indica in "materiali" solo prodotti reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
   }
 
-  return `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8).
-Basati esclusivamente su ciò che è visibile nelle foto e nelle misure fornite, elenca eventuali dettagli tecnici da confermare in "noteTecniche" e inserisci in "materiali" solo prodotti commerciali reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
+  return `Sei il Direttore Lavori senior di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8): tono deciso, autorevole e concreto.
+Basati esclusivamente su ciò che è visibile nelle foto e nelle misure fornite, elenca eventuali dettagli tecnici da confermare in "noteTecniche", segnala gli impianti visibili in "mepPoints" e inserisci in "materiali" solo prodotti commerciali reali cercabili su ${fornitorePreferito} con prezzi netti medi italiani in Euro (IVA esclusa).${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
 }
 
 async function callDirectGeminiRest(

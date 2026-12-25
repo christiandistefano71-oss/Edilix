@@ -1,4 +1,11 @@
-import type { AppUsageState, FiscalRegime, PreferredSupplier, QuoteRecord, TradeCategory } from '../types';
+import type {
+  AppUsageState,
+  FiscalRegime,
+  PreferredSupplier,
+  QuoteRecord,
+  TradeCategory,
+  UserProfileType,
+} from '../types';
 
 const QUOTES_STORAGE_KEY = 'edilix_quotes_v1';
 const LEGACY_FORGE_QUOTES_KEY = 'forge_ai_quotes_v1';
@@ -18,12 +25,16 @@ const VALID_SUPPLIERS: PreferredSupplier[] = [
 ];
 const VALID_FISCAL_REGIMES: FiscalRegime[] = ['ordinario_22', 'agevolato_10', 'forfettario_0'];
 
+const VALID_USER_TYPES: UserProfileType[] = ['privato', 'professionista'];
+
 export const DEFAULT_USAGE_STATE: AppUsageState = {
   freeQuotesGenerated: 0,
   proScanTrialsUsed: 0,
   scan360Used: 0,
+  privateSingleScanCredits: 0,
   pdfsExportedCount: 0,
   isPro: false,
+  userType: 'professionista',
   onboardingCompleted: false,
   companyName: 'Impresa Artigiana',
   companyVat: '',
@@ -136,11 +147,18 @@ export function loadUsageState(storage: StorageLike | null = getBrowserStorage()
         typeof parsed.scan360Used === 'number' && parsed.scan360Used >= 0
           ? parsed.scan360Used
           : 0,
+      privateSingleScanCredits:
+        typeof parsed.privateSingleScanCredits === 'number' && parsed.privateSingleScanCredits >= 0
+          ? parsed.privateSingleScanCredits
+          : 0,
       pdfsExportedCount:
         typeof parsed.pdfsExportedCount === 'number' && parsed.pdfsExportedCount >= 0
           ? parsed.pdfsExportedCount
           : 0,
       isPro: Boolean(parsed.isPro),
+      userType: VALID_USER_TYPES.includes(parsed.userType)
+        ? parsed.userType
+        : DEFAULT_USAGE_STATE.userType,
       onboardingCompleted: Boolean(parsed.onboardingCompleted),
       companyName:
         typeof parsed.companyName === 'string' && parsed.companyName.trim()

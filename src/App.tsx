@@ -11,8 +11,8 @@ import type {
 } from './types';
 import {
   calculateHoursSaved,
-  canStart360Scan,
   canStartProScan,
+  canStartScanForProfile,
   generateQuoteNumber,
   getDefaultVatForRegime,
   shouldTriggerPaywall,
@@ -98,7 +98,13 @@ export default function App() {
     markupPct = usageState.defaultMarkupPct,
     hourlyRate = usageState.defaultHourlyRate,
   ) => {
-    if (!canStart360Scan(usageState.scan360Used ?? 0, usageState.isPro)) {
+    const isAllowed = canStartScanForProfile({
+      scan360Used: usageState.scan360Used ?? 0,
+      isPro: usageState.isPro,
+      userType: usageState.userType,
+      privateSingleScanCredits: usageState.privateSingleScanCredits ?? 0,
+    });
+    if (!isAllowed) {
       setPaywallReason('scan_360');
       return;
     }
@@ -120,7 +126,9 @@ export default function App() {
       base64: string;
       angleDeg?: number;
       compassLabel?: string;
+      roomName?: string;
     }>;
+    rooms?: Array<{ name: string; frameCount: number }>;
     transcriptSummary: string;
     arTags: string[];
     tipoIntervento?: ScanInterventionId;
@@ -129,7 +137,7 @@ export default function App() {
     setAnalysisError(null);
     const nowIso = new Date().toISOString();
     const newId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const framesToSend = result.capturedFrames.slice(0, 8);
+    const framesToSend = result.capturedFrames.slice(0, 12);
     const arNote = result.arTags.length > 0 ? `Tag AR selezionati: ${result.arTags.join(', ')}.` : '';
     const liveReceiptNote =
       result.materiali.length > 0
@@ -165,6 +173,8 @@ export default function App() {
         tipoIntervento: result.tipoIntervento,
         includeFloorPlan: true,
         isScan360: Boolean(result.isScan360),
+        userType: usageState.userType ?? 'professionista',
+        rooms: result.rooms,
         images: framesToSend.map((frame) => {
           const cleaned = stripDataUrlPrefix(frame.base64 || frame.dataUrl, 'image/jpeg');
           return {
@@ -172,6 +182,7 @@ export default function App() {
             dataBase64: cleaned.base64,
             angleDeg: frame.angleDeg,
             compassLabel: frame.compassLabel,
+            roomName: frame.roomName,
           };
         }),
       };
@@ -237,6 +248,9 @@ export default function App() {
     setQuotes(nextQuotes);
     setActiveQuoteId(createdQuote.id);
 
+    const currentCredits = usageState.privateSingleScanCredits ?? 0;
+    const consumePrivateCredit =
+      usageState.userType === 'privato' && !usageState.isPro && currentCredits > 0;
     const nextUsage: AppUsageState = {
       ...usageState,
       proScanTrialsUsed: usageState.isPro
@@ -245,6 +259,7 @@ export default function App() {
       scan360Used: usageState.isPro
         ? (usageState.scan360Used ?? 0)
         : (usageState.scan360Used ?? 0) + 1,
+      privateSingleScanCredits: consumePrivateCredit ? currentCredits - 1 : currentCredits,
     };
     setUsageState(nextUsage);
     saveUsageState(nextUsage);
@@ -403,6 +418,17 @@ export default function App() {
     setPaywallReason(null);
   };
 
+  const handleBuyPrivateSingleScan = () => {
+    const next: AppUsageState = {
+      ...usageState,
+      userType: 'privato',
+      privateSingleScanCredits: (usageState.privateSingleScanCredits ?? 0) + 1,
+    };
+    setUsageState(next);
+    saveUsageState(next);
+    setPaywallReason(null);
+  };
+
   const breadcrumbLabel =
     activeTab === 'nuovo'
       ? 'Nuovo Sopralluogo / PRO Scan'
@@ -427,6 +453,8 @@ export default function App() {
         proScanTrialsUsed={usageState.proScanTrialsUsed}
         pdfsExportedCount={usageState.pdfsExportedCount ?? 0}
         isPro={usageState.isPro}
+        userType={usageState.userType}
+        privateSingleScanCredits={usageState.privateSingleScanCredits ?? 0}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         onSelectTab={(tab) => setActiveTab(tab)}
@@ -624,7 +652,7 @@ export default function App() {
           }`}
         >
           <Settings className="h-4 w-4" aria-hidden="true" />
-          <span>Ditta</span>
+          <span>{usageState.userType === 'privato' ? 'Profilo' : 'Ditta'}</span>
         </button>
       </nav>
 
@@ -653,9 +681,11 @@ export default function App() {
         isOpen={paywallReason !== null}
         reason={paywallReason ?? 'upgrade'}
         freeQuotesGenerated={usageState.freeQuotesGenerated}
+        userType={usageState.userType}
         stripePaymentLink={usageState.stripePaymentLink}
         onClose={() => setPaywallReason(null)}
         onActivatePro={handleActivatePro}
+        onBuyPrivateSingleScan={handleBuyPrivateSingleScan}
       />
     </div>
   );

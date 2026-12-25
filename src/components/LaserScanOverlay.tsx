@@ -1,15 +1,16 @@
 import { AlertTriangle, Check, Compass } from 'lucide-react';
 import {
   SCAN_360_SECTORS,
-  SCAN_360_SECTOR_COUNT,
   getEstimatedWallPreviewLabel,
-  getScan360CoveragePct,
-  getScan360GuidanceText,
+  getSpatialScanGuidanceText,
 } from '../utils/scan360';
 
 interface LaserScanOverlayProps {
   active: boolean;
   interventionLabel: string;
+  currentRoomName?: string;
+  totalRoomsCount?: number;
+  totalFramesCaptured?: number;
   capturedSectorIndices: number[];
   currentHeadingDeg: number;
   isTooFast: boolean;
@@ -42,6 +43,9 @@ function buildSectorWedgePath(
 export function LaserScanOverlay({
   active,
   interventionLabel,
+  currentRoomName = 'Soggiorno',
+  totalRoomsCount = 1,
+  totalFramesCaptured,
   capturedSectorIndices,
   currentHeadingDeg,
   isTooFast,
@@ -51,9 +55,16 @@ export function LaserScanOverlay({
 
   const capturedSet = new Set(capturedSectorIndices);
   const capturedCount = capturedSet.size;
-  const coveragePct = getScan360CoveragePct(capturedCount);
-  const isComplete = capturedCount >= SCAN_360_SECTOR_COUNT;
-  const guidanceText = getScan360GuidanceText(capturedCount, isTooFast);
+  const displayedFrames =
+    typeof totalFramesCaptured === 'number' ? totalFramesCaptured : capturedCount;
+  const hasCaptures = displayedFrames > 0;
+  const isComplete = false;
+  const guidanceText = getSpatialScanGuidanceText(
+    currentRoomName,
+    capturedCount,
+    totalRoomsCount,
+    isTooFast,
+  );
 
   // Apple Measure-style corner pin unlock progression across the 8 sectors
   const leftCornerLocked = capturedCount >= 1;
@@ -225,9 +236,7 @@ export function LaserScanOverlay({
             >
               {isTooFast
                 ? 'Velocità elevata'
-                : isComplete
-                  ? `Rilievo 360° 100% · ${interventionLabel}`
-                  : `Rilievo 360° · ${capturedCount}/8 settori · ${interventionLabel}`}
+                : `${currentRoomName} · ${totalRoomsCount} ${totalRoomsCount === 1 ? 'stanza' : 'stanze'} · ${interventionLabel}`}
             </span>
           </div>
           <p
@@ -289,18 +298,29 @@ export function LaserScanOverlay({
               N
             </text>
 
-            {/* Center coverage % */}
+            {/* Center real frame counter (zero fake percentages) */}
             <text
-              data-testid="room-coverage-pct"
+              data-testid="room-frames-count"
               x="40"
-              y="43"
+              y="39"
               textAnchor="middle"
               fontFamily="ui-monospace, monospace"
-              fontSize="11"
+              fontSize="13"
               fontWeight="800"
-              fill={isComplete ? '#34d399' : '#f4f4f5'}
+              fill={hasCaptures ? '#34d399' : '#f4f4f5'}
             >
-              {coveragePct}%
+              {displayedFrames}
+            </text>
+            <text
+              x="40"
+              y="48"
+              textAnchor="middle"
+              fontFamily="ui-monospace, monospace"
+              fontSize="5.5"
+              fontWeight="700"
+              fill="#a1a1aa"
+            >
+              {displayedFrames === 1 ? 'FOTO' : 'FOTO'}
             </text>
           </svg>
         </div>

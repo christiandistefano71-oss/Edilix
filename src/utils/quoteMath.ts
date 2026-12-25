@@ -11,7 +11,12 @@ import type {
 export const FREE_QUOTE_LIMIT = 3;
 export const PRO_SCAN_FREE_TRIALS = 2;
 export const SCAN_360_FREE_TRIALS = 1;
+export const PRIVATE_SINGLE_SCAN_PRICE_EUR = 19;
+export const GEOMETRA_REFERENCE_PRICE_EUR = 500;
 export const PRO_PRICE_EUR_MONTH = 39;
+
+export const TECHNICAL_ESTIMATE_PDF_DISCLAIMER =
+  'Rilievo tecnico-estimativo digitale per progettazione interna e preventivazione (non sostituisce atto catastale firmato da tecnico abilitato).';
 
 export const VALID_PRO_CODES = ['EDILIXPRO2026', 'EDILIX-VIP', 'FORGEPRO2026', 'ARTIGIANOPRO', 'CANTIEREPRO', 'FORGE-VIP'];
 
@@ -136,6 +141,19 @@ export function getScan360Remaining(scan360Used = 0, isPro = false): number {
 export function canStart360Scan(scan360Used = 0, isPro = false): boolean {
   if (isPro) return true;
   return sanitizePositiveNumber(scan360Used, 0) < SCAN_360_FREE_TRIALS;
+}
+
+export function canStartScanForProfile(params: {
+  scan360Used?: number;
+  isPro?: boolean;
+  userType?: 'privato' | 'professionista';
+  privateSingleScanCredits?: number;
+}): boolean {
+  if (params.isPro) return true;
+  if (params.userType === 'privato' && sanitizePositiveNumber(params.privateSingleScanCredits ?? 0, 0) > 0) {
+    return true;
+  }
+  return canStart360Scan(params.scan360Used ?? 0, false);
 }
 
 export function formatEuro(amount: number): string {

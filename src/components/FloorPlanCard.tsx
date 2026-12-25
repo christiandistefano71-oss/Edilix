@@ -7,6 +7,7 @@ import {
   renderFloorPlanSvgString,
   updateFloorPlanWallLength,
 } from '../utils/floorPlan';
+import { TECHNICAL_ESTIMATE_PDF_DISCLAIMER } from '../utils/quoteMath';
 
 interface FloorPlanCardProps {
   plan: FloorPlan2D;
@@ -327,11 +328,77 @@ export function FloorPlanCard({
             </button>
           )}
 
+          {normalized.rooms && normalized.rooms.length > 0 && (
+            <div
+              data-testid="floor-plan-rooms-strip"
+              className="space-y-1.5 rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2.5"
+            >
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Stanze rilevate ({normalized.rooms.length})
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {normalized.rooms.map((room, idx) => (
+                  <span
+                    key={`${room.name}-${idx}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200"
+                  >
+                    <span className="font-semibold text-amber-300">{room.name}</span>
+                    {typeof room.areaMq === 'number' && room.areaMq > 0 && (
+                      <span className="font-mono text-[10px] text-zinc-400">
+                        {room.areaMq.toFixed(1)} m²
+                      </span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {normalized.mepPoints && normalized.mepPoints.length > 0 && (
+            <div
+              data-testid="floor-plan-mep-legend"
+              className="space-y-1.5 rounded-xl border border-zinc-800 bg-[#09090b] px-3 py-2.5"
+            >
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Mappa Impianti &amp; Elementi ({normalized.mepPoints.length})
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {normalized.mepPoints.map((pt) => (
+                  <span
+                    key={pt.id}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900/90 px-2 py-1 text-[10.5px] text-zinc-200"
+                  >
+                    <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9.5px] font-bold text-amber-300">
+                      {pt.type === 'punto_acqua'
+                        ? 'H2O'
+                        : pt.type === 'pilastro'
+                          ? 'PIL'
+                          : pt.type === 'termosifone'
+                            ? 'RAD'
+                            : pt.type === 'quadro_elettrico'
+                              ? 'QE'
+                              : 'E'}
+                    </span>
+                    <span>{pt.label}</span>
+                    {pt.wallId && <span className="font-mono text-[10px] text-zinc-500">P.{pt.wallId}</span>}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {normalized.notes && (
             <p className="text-[11px] leading-relaxed text-zinc-400">
               {normalized.notes}
             </p>
           )}
+
+          <p
+            data-testid="floor-plan-disclaimer"
+            className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-2 text-[10.5px] italic leading-snug text-zinc-500"
+          >
+            {TECHNICAL_ESTIMATE_PDF_DISCLAIMER}
+          </p>
         </div>
       </div>
     </section>

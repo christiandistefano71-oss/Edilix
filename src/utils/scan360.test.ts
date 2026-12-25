@@ -4,12 +4,15 @@ import {
   SCAN_360_SECTORS,
   SCAN_360_SECTOR_COUNT,
   SCAN_360_SPEED_WARNING_TEXT,
+  deduplicateSpatialFeatures,
   evaluateRotationSpeed,
   getCompassLabelForAngle,
+  getNextSuggestedRoomName,
   getRemainingWallsCount,
   getScan360CoveragePct,
   getScan360GuidanceText,
   getSectorIndexForAngle,
+  getSpatialScanGuidanceText,
   normalizeDegrees,
   shortestAngleDelta,
 } from './scan360';
@@ -62,3 +65,51 @@ test('guidance text and remaining walls countdown track 360° completion', () =>
   assert.equal(getScan360GuidanceText(7, false), 'Gira lentamente in senso orario... Manca 1 parete');
   assert.equal(getScan360GuidanceText(2, true), SCAN_360_SPEED_WARNING_TEXT);
 });
+
+test('getNextSuggestedRoomName cycles through rooms cleanly without duplicating existing names', () => {
+  assert.equal(getNextSuggestedRoomName([]), 'Soggiorno');
+  assert.equal(getNextSuggestedRoomName(['Soggiorno']), 'Cucina');
+  assert.equal(getNextSuggestedRoomName(['Soggiorno', 'Cucina', 'Bagno']), 'Camera');
+  const allPresets = [
+    'Soggiorno',
+    'Cucina',
+    'Bagno',
+    'Camera',
+    'Corridoio',
+    'Ingresso',
+    'Studio',
+    'Ripostiglio',
+  ];
+  assert.equal(getNextSuggestedRoomName(allPresets), 'Stanza 9');
+});
+
+test('getSpatialScanGuidanceText never displays fake percentages and guides Direttore Lavori scan flow', () => {
+  const initial = getSpatialScanGuidanceText('Soggiorno', 0, 1, false);
+  assert.ok(!initial.includes('%'));
+  assert.ok(initial.includes('Soggiorno'));
+
+  const recording = getSpatialScanGuidanceText('Cucina', 3, 2, false);
+  assert.ok(!recording.includes('%'));
+  assert.ok(recording.includes('3 fotogrammi'));
+  assert.ok(recording.includes('2 stanze'));
+
+  const fast = getSpatialScanGuidanceText('Bagno', 2, 2, true);
+  assert.equal(fast, SCAN_360_SPEED_WARNING_TEXT);
+  assert.ok(!fast.includes('%'));
+});
+
+test('deduplicateSpatialFeatures drops mirror reflections and merges close angular duplicates', () => {
+  const merged = deduplicateSpatialFeatures([
+    { type: 'door', label: 'Porta ingresso', angleDeg: 10, wallId: 'A' },
+    { type: 'door', label: 'Porta ingresso', angleDeg: 25, wallId: 'A' },
+    { type: 'window', label: 'Finestra specchio bagno', angleDeg: 120, wallId: 'B', isMirrorReflection: true },
+    { type: 'punto_acqua', label: 'Scarico lavabo', angleDeg: 180, wallId: 'C' },
+    { type: 'door', label: 'Porta cucina', angleDeg: 20, wallId: 'D' },
+  ]);
+  assert.equal(merged.length, 3);
+  assert.ok(merged.some((f) => f.label === 'Porta ingresso'));
+  assert.ok(merged.some((f) => f.label === 'Scarico lavabo'));
+  assert.ok(merged.some((f) => f.label === 'Porta cucina'));
+  assert.ok(!merged.some((f) => f.isMirrorReflection));
+});
+

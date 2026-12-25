@@ -13,6 +13,10 @@ import {
   getProScanTrialsRemaining,
   canStart360Scan,
   getScan360Remaining,
+  canStartScanForProfile,
+  PRIVATE_SINGLE_SCAN_PRICE_EUR,
+  GEOMETRA_REFERENCE_PRICE_EUR,
+  TECHNICAL_ESTIMATE_PDF_DISCLAIMER,
   formatWhatsAppMessage,
   formatSupplierOrderMessage,
   formatPassportSummary,
@@ -287,3 +291,37 @@ test('calculateExecutiveMetrics computes generated value and net margin after ap
   assert.equal(metrics.totalGeneratedValue, 241.56);
   assert.equal(metrics.netMarginPct, 49.5);
 });
+
+test('canStartScanForProfile handles Privato 19€ single-scan credits vs Professionista PRO', () => {
+  assert.equal(PRIVATE_SINGLE_SCAN_PRICE_EUR, 19);
+  assert.equal(GEOMETRA_REFERENCE_PRICE_EUR, 500);
+  assert.equal(
+    TECHNICAL_ESTIMATE_PDF_DISCLAIMER,
+    'Rilievo tecnico-estimativo digitale per progettazione interna e preventivazione (non sostituisce atto catastale firmato da tecnico abilitato).',
+  );
+
+  // Privato: first free scan allowed, second blocked with 0 credits, allowed with 1 credit
+  assert.equal(
+    canStartScanForProfile({ scan360Used: 0, isPro: false, userType: 'privato', privateSingleScanCredits: 0 }),
+    true,
+  );
+  assert.equal(
+    canStartScanForProfile({ scan360Used: 1, isPro: false, userType: 'privato', privateSingleScanCredits: 0 }),
+    false,
+  );
+  assert.equal(
+    canStartScanForProfile({ scan360Used: 1, isPro: false, userType: 'privato', privateSingleScanCredits: 1 }),
+    true,
+  );
+
+  // Professionista: Pro always allowed, non-Pro blocked after 1 free scan
+  assert.equal(
+    canStartScanForProfile({ scan360Used: 1, isPro: false, userType: 'professionista', privateSingleScanCredits: 0 }),
+    false,
+  );
+  assert.equal(
+    canStartScanForProfile({ scan360Used: 5, isPro: true, userType: 'professionista', privateSingleScanCredits: 0 }),
+    true,
+  );
+});
+

@@ -168,3 +168,35 @@ test('normalizeFloorPlan preserves ambiguitaSettore and applySectorClarification
   assert.equal(withWindow.walls.find((w) => w.id === 'D')?.openings[0].type, 'window');
 });
 
+test('normalizeFloorPlan preserves mepPoints and rooms and renders MEP markers in SVG', () => {
+  const plan = normalizeFloorPlan({
+    roomName: 'Appartamento Nord',
+    ceilingHeightMeters: 2.7,
+    rooms: [
+      { name: 'Soggiorno', areaMq: 20, perimeterMl: 18 },
+      { name: 'Cucina', areaMq: 12, perimeterMl: 14 },
+    ],
+    mepPoints: [
+      { id: 'mep-1', type: 'punto_acqua', label: 'Carico/Scarico cucina', wallId: 'A', positionPct: 35 },
+      { id: 'mep-2', type: 'pilastro', label: 'Pilastro 30x30', wallId: 'B', positionPct: 20 },
+      { id: 'mep-3', type: 'termosifone', label: 'Termosifone ghisa', wallId: 'C', positionPct: 50 },
+      { id: 'mep-4', type: 'scatoletta', label: 'Scatoletta 503', wallId: 'D', positionPct: 60 },
+    ],
+    walls: [
+      { id: 'A', lengthMeters: 5.0, openings: [] },
+      { id: 'B', lengthMeters: 4.0, openings: [] },
+      { id: 'C', lengthMeters: 5.0, openings: [] },
+      { id: 'D', lengthMeters: 4.0, openings: [] },
+    ],
+  })!;
+
+  assert.equal(plan.rooms?.length, 2);
+  assert.equal(plan.mepPoints?.length, 4);
+  const svg = renderFloorPlanSvgString(plan, 'dark');
+  assert.ok(svg.includes('H2O'));
+  assert.ok(svg.includes('width="12" height="12"'));
+  assert.ok(svg.includes('RAD'));
+  assert.ok(svg.includes('>E<'));
+});
+
+

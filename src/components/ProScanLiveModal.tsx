@@ -12,6 +12,7 @@ import {
   Loader2,
   Mic,
   PhoneOff,
+  Plus,
   RefreshCw,
   Send,
   Square,
@@ -26,6 +27,7 @@ import type {
   PreferredSupplier,
   Scan360CapturedFrame,
   ScanInterventionId,
+  ScanRoomCapture,
   TechnicalFollowUpQuestion,
   TradeCategory,
 } from '../types';
@@ -61,6 +63,7 @@ import {
   SCAN_360_SPEED_WARNING_TEXT,
   evaluateRotationSpeed,
   getCompassLabelForAngle,
+  getNextSuggestedRoomName,
   getSectorIndexForAngle,
   normalizeDegrees,
   requestDeviceOrientationPermission,
@@ -84,7 +87,9 @@ interface ProScanLiveModalProps {
       base64: string;
       angleDeg?: number;
       compassLabel?: string;
+      roomName?: string;
     }>;
+    rooms?: Array<{ name: string; frameCount: number }>;
     transcriptSummary: string;
     arTags: string[];
     tipoIntervento?: ScanInterventionId;
@@ -162,6 +167,8 @@ export function ProScanLiveModal({
   const [phase, setPhase] = useState<'briefing' | 'call'>('briefing');
   const [selectedIntervention, setSelectedIntervention] =
     useState<ScanInterventionId>('tinteggiatura');
+  const [completedRooms, setCompletedRooms] = useState<ScanRoomCapture[]>([]);
+  const [currentRoomName, setCurrentRoomName] = useState<string>('Soggiorno');
   const [sectorFrames, setSectorFrames] = useState<Record<number, Scan360CapturedFrame>>({});
   const [currentHeadingDeg, setCurrentHeadingDeg] = useState<number>(0);
   const [isTooFast, setIsTooFast] = useState<boolean>(false);
@@ -851,6 +858,8 @@ export function ProScanLiveModal({
     const canRecord = hasMediaRecorderSupport();
     setPhase('briefing');
     phaseRef.current = 'briefing';
+    setCompletedRooms([]);
+    setCurrentRoomName('Soggiorno');
     setSectorFrames({});
     sectorFramesRef.current = {};
     sectorCapturingRef.current.clear();
@@ -1039,16 +1048,26 @@ export function ProScanLiveModal({
     const activePreset = getInterventionPreset(selectedIntervention);
     setIsFinalizing(true);
     try {
-      // Order 360° sector keyframes strictly clockwise (0° Nord -> 315° Nord-Ovest)
-      const ordered360Frames = Object.values(sectorFramesRef.current)
-        .sort((a, b) => a.angleDeg - b.angleDeg)
-        .slice(0, SCAN_360_SECTOR_COUNT);
+      // Order captured frames across all rooms strictly clockwise (0° Nord -> 315° Nord-Ovest)
+      const currentRoomOrdered = (Object.values(sectorFramesRef.current) as Scan360CapturedFrame[])
+        .sort((a, b) => a.sectorIndex - b.sectorIndex)
+        .map((f) => ({ ...f, roomName: currentRoomName }));
+
+      const allRoomRecords: ScanRoomCapture[] = [
+        ...completedRooms,
+        ...(currentRoomOrdered.length > 0
+          ? [{ id: `room-current-${Date.now()}`, name: currentRoomName, frames: currentRoomOrdered }]
+          : []),
+      ];
+
+      const ordered360Frames = allRoomRecords.flatMap((r) => r.frames);
 
       let framesToUse: Array<{
         dataUrl: string;
         base64: string;
         angleDeg?: number;
         compassLabel?: string;
+        roomName?: string;
       }> =
         ordered360Frames.length > 0
           ? ordered360Frames.map((f) => ({
@@ -1056,8 +1075,9 @@ export function ProScanLiveModal({
               base64: f.base64,
               angleDeg: f.angleDeg,
               compassLabel: f.compassLabel,
+              roomName: f.roomName,
             }))
-          : capturedFrames.slice(0, 8);
+          : capturedFrames.slice(0, 12).map((f) => ({ ...f, roomName: currentRoomName }));
 
       if (framesToUse.length === 0 && (cameraStatus === 'live' || cameraStatus === 'photo')) {
         const snap = await captureCompressedFrame();
@@ -1068,24 +1088,34 @@ export function ProScanLiveModal({
               base64: snap.base64,
               angleDeg: 0,
               compassLabel: '0° Nord',
+              roomName: currentRoomName,
             },
           ];
         }
       }
 
+      const roomSummaries =
+        allRoomRecords.length > 0
+          ? allRoomRecords.map((r) => ({ name: r.name, frameCount: r.frames.length }))
+          : [{ name: currentRoomName, frameCount: framesToUse.length }];
+
       const sectorsNote =
-        ordered360Frames.length > 0
-          ? `Rilievo 360° acquisito (${ordered360Frames.length}/8 settori): ${ordered360Frames
-              .map((f) => f.compassLabel)
-              .join(', ')}.`
+        allRoomRecords.length > 0
+          ? `Rilievo multi-stanza (${allRoomRecords.length} ${allRoomRecords.length === 1 ? 'ambiente' : 'ambienti'}): ${allRoomRecords
+              .map((r) => `${r.name} (${r.frames.length} foto)`)
+              .join(', ')}. Filtro anti-specchio e memoria di passaggio attivi.`
           : '';
 
       await onCompleteCall({
-        titolo: detectedElementName || activePreset.label,
+        titolo:
+          allRoomRecords.length > 1
+            ? `Rilievo Multi-Stanza (${allRoomRecords.map((r) => r.name).join(', ')})`
+            : detectedElementName || activePreset.label,
         categoria: activePreset.categoria || categoria,
         materiali: receiptItems,
         oreManodopera: totalLaborHours > 0 ? totalLaborHours : 0,
         capturedFrames: framesToUse,
+        rooms: roomSummaries,
         transcriptSummary: [transcriptHistory.join('\n'), sectorsNote].filter(Boolean).join('\n'),
         arTags: arBoxes.map((b) => b.label),
         tipoIntervento: selectedIntervention,
@@ -1133,30 +1163,77 @@ export function ProScanLiveModal({
             compassLabel,
             dataUrl: frame.dataUrl,
             base64: frame.base64,
+            roomName: currentRoomName,
+            seqIndex: Object.keys(sectorFramesRef.current).length + 1,
           };
           const nextMap = { ...sectorFramesRef.current, [sectorIndex]: entry };
           sectorFramesRef.current = nextMap;
           setSectorFrames(nextMap);
           setCapturedFrames((prev) => [
             { dataUrl: frame.dataUrl, base64: frame.base64 },
-            ...prev.slice(0, 7),
+            ...prev.slice(0, 11),
           ]);
-          const count = Object.keys(nextMap).length;
-          if (count >= SCAN_360_SECTOR_COUNT) {
-            setLastAiReply(
-              'Giro 360° completato! Premi Preventivo per generare la planimetria architettonica senza duplicazioni.',
-            );
-            if (isAudioReplyOnRef.current) {
-              speakItalian('Giro 360 gradi completato! Premi Preventivo per aprire la planimetria.');
-            }
-          }
         }
       } finally {
         sectorCapturingRef.current.delete(sectorIndex);
       }
     },
-    [captureCompressedFrame, speakItalian],
+    [captureCompressedFrame, currentRoomName],
   );
+
+  const handleAddRoom = useCallback(async () => {
+    let currentFrames = (Object.values(sectorFramesRef.current) as Scan360CapturedFrame[])
+      .sort((a, b) => a.sectorIndex - b.sectorIndex)
+      .map((f) => ({ ...f, roomName: currentRoomName }));
+
+    if (currentFrames.length === 0 && (cameraStatus === 'live' || cameraStatus === 'photo')) {
+      const snap = await captureCompressedFrame();
+      if (snap && snap.isUsable) {
+        currentFrames = [
+          {
+            sectorIndex: 0,
+            angleDeg: Math.round(currentHeadingDeg),
+            compassLabel: getCompassLabelForAngle(currentHeadingDeg),
+            dataUrl: snap.dataUrl,
+            base64: snap.base64,
+            roomName: currentRoomName,
+            seqIndex: 1,
+          },
+        ];
+      }
+    }
+
+    const sealedRooms: ScanRoomCapture[] = [
+      ...completedRooms,
+      {
+        id: `room-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: currentRoomName,
+        frames: currentFrames,
+      },
+    ];
+    setCompletedRooms(sealedRooms);
+    const nextRoomName = getNextSuggestedRoomName(sealedRooms.map((r) => r.name));
+    setCurrentRoomName(nextRoomName);
+    sectorFramesRef.current = {};
+    sectorCapturingRef.current.clear();
+    setSectorFrames({});
+    initialAlphaRef.current = null;
+    lastOrientationSampleRef.current = null;
+    setCurrentHeadingDeg(0);
+    setLastAiReply(
+      `Stanza "${currentRoomName}" salvata in memoria (${currentFrames.length} fotogrammi). Ora inquadra "${nextRoomName}" oppure premi "FINE SCANSIONE E GENERA PIANTINA".`,
+    );
+    if (isAudioReplyOnRef.current) {
+      speakItalian(`Stanza ${currentRoomName} salvata. Passa pure a ${nextRoomName}.`);
+    }
+  }, [
+    cameraStatus,
+    captureCompressedFrame,
+    completedRooms,
+    currentHeadingDeg,
+    currentRoomName,
+    speakItalian,
+  ]);
 
   // Auto-capture initial sector (0° Nord) once live video or photo is ready
   useEffect(() => {
@@ -1364,12 +1441,12 @@ export function ProScanLiveModal({
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-zinc-100">
-                      Step {step.step}/4 · {step.shortLabel}
+                      {step.shortLabel}
                     </p>
                     <p className="truncate text-[11px] text-zinc-400">{step.instruction}</p>
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] font-semibold text-emerald-400 tabular-nums">
-                    {step.coveragePct}%
+                  <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-400/90">
+                    Zona {step.step}
                   </span>
                 </li>
               ))}
@@ -1512,6 +1589,12 @@ export function ProScanLiveModal({
                 <LaserScanOverlay
                   active={!isDrawerExpanded}
                   interventionLabel={activePreset.shortLabel}
+                  currentRoomName={currentRoomName}
+                  totalRoomsCount={completedRooms.length + 1}
+                  totalFramesCaptured={
+                    completedRooms.reduce((acc, r) => acc + r.frames.length, 0) +
+                    capturedSectorIndices.length
+                  }
                   capturedSectorIndices={capturedSectorIndices}
                   currentHeadingDeg={currentHeadingDeg}
                   isTooFast={isTooFast}
@@ -1757,15 +1840,26 @@ export function ProScanLiveModal({
                   ) : micError ? (
                     <p className="truncate text-xs text-amber-300">{micError}</p>
                   ) : (
-                    <p className="truncate text-xs text-zinc-400">
+                    <p className="truncate text-[11px] text-zinc-400">
                       {receiptItems.length > 0
                         ? `${receiptItems.length} voci · ${formatEuro(liveTotalEstimate)}`
-                        : 'Tocca lo schermo per ancorare'}
+                        : 'Tocca per ancorare'}
                     </p>
                   )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="add-room-btn"
+                    onClick={() => void handleAddRoom()}
+                    disabled={isFinalizing || (cameraStatus !== 'live' && cameraStatus !== 'photo')}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-950/60 px-2.5 text-[11px] font-semibold text-emerald-300 transition-transform duration-75 hover:bg-emerald-900/60 active:scale-95 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Aggiungi Stanza</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => setIsDrawerExpanded((v) => !v)}
@@ -1784,30 +1878,53 @@ export function ProScanLiveModal({
                       </>
                     )}
                   </button>
-
-                  <button
-                    type="button"
-                    disabled={
-                      isFinalizing ||
-                      (capturedFrames.length === 0 &&
-                        receiptItems.length === 0 &&
-                        transcriptHistory.length === 0 &&
-                        cameraStatus !== 'live' &&
-                        cameraStatus !== 'photo')
-                    }
-                    onClick={() => void handleFinishCall()}
-                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-amber-500 px-2.5 text-[11px] font-bold text-zinc-950 transition-transform duration-75 hover:bg-amber-400 active:scale-95 disabled:opacity-40 disabled:active:scale-100 whitespace-nowrap"
-                  >
-                    {isFinalizing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <>
-                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>Preventivo</span>
-                      </>
-                    )}
-                  </button>
                 </div>
+              </div>
+
+              {/* Multi-Room Memory Strip + Full-Width Primary Finish CTA */}
+              <div className="space-y-1.5 px-3.5 pb-1.5 sm:px-5">
+                <div
+                  data-testid="multi-room-memory-strip"
+                  className="no-scrollbar flex items-center gap-1.5 overflow-x-auto"
+                >
+                  {completedRooms.map((rm) => (
+                    <span
+                      key={rm.id}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-950/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 whitespace-nowrap"
+                    >
+                      <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                      {rm.name} ({rm.frames.length})
+                    </span>
+                  ))}
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300 whitespace-nowrap">
+                    ● {currentRoomName} ({capturedSectorIndices.length})
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="finish-scan-generate-btn"
+                  disabled={
+                    isFinalizing ||
+                    (capturedFrames.length === 0 &&
+                      completedRooms.length === 0 &&
+                      receiptItems.length === 0 &&
+                      transcriptHistory.length === 0 &&
+                      cameraStatus !== 'live' &&
+                      cameraStatus !== 'photo')
+                  }
+                  onClick={() => void handleFinishCall()}
+                  className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 text-[11px] font-extrabold text-zinc-950 transition-transform duration-75 hover:bg-amber-400 active:scale-95 disabled:opacity-40 disabled:active:scale-100 whitespace-nowrap"
+                >
+                  {isFinalizing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>FINE SCANSIONE E GENERA PIANTINA</span>
+                    </>
+                  )}
+                </button>
               </div>
 
               {/* Single-row swipeable quick-reply pills for noisy job sites */}

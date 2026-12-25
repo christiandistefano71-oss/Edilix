@@ -1,9 +1,12 @@
 import type {
   FloorPlan2D,
   FloorPlanAmbiguity,
+  FloorPlanMepPoint,
   FloorPlanOpening,
+  FloorPlanRoomSummary,
   FloorPlanWall,
   MaterialItem,
+  MepMarkerType,
   ScanInterventionId,
   TradeCategory,
 } from '../types.ts';
@@ -172,6 +175,8 @@ export function computeFloorPlanMetrics(plan: FloorPlan2D): FloorPlan2D {
     ceilingHeightMeters: ceilingHeight,
     notes: plan.notes?.trim() || undefined,
     ambiguitaSettore: plan.ambiguitaSettore,
+    mepPoints: plan.mepPoints,
+    rooms: plan.rooms,
   };
 }
 
@@ -241,6 +246,49 @@ export function normalizeFloorPlan(raw: unknown): FloorPlan2D | undefined {
     }
   }
 
+  const VALID_MEP_TYPES: MepMarkerType[] = [
+    'scatoletta',
+    'punto_acqua',
+    'pilastro',
+    'termosifone',
+    'quadro_elettrico',
+  ];
+  const rawMep = Array.isArray(obj.mepPoints) ? obj.mepPoints : [];
+  const mepPoints: FloorPlanMepPoint[] = rawMep
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m, idx) => {
+      const rawType = String(m.type || '').toLowerCase() as MepMarkerType;
+      const type: MepMarkerType = VALID_MEP_TYPES.includes(rawType) ? rawType : 'scatoletta';
+      const rawWall = String(m.wallId || '').toUpperCase();
+      const wallId: 'A' | 'B' | 'C' | 'D' | undefined =
+        rawWall === 'A' || rawWall === 'B' || rawWall === 'C' || rawWall === 'D' ? rawWall : undefined;
+      return {
+        id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : `mep-${idx + 1}`,
+        type,
+        label: typeof m.label === 'string' && m.label.trim() ? m.label.trim() : type.replace('_', ' '),
+        wallId,
+        positionPct:
+          Number.isFinite(Number(m.positionPct))
+            ? clamp(Number(m.positionPct), 10, 90)
+            : 50,
+      };
+    })
+    .slice(0, 24);
+
+  const rawRooms = Array.isArray(obj.rooms) ? obj.rooms : [];
+  const rooms: FloorPlanRoomSummary[] = rawRooms
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map((r) => ({
+      name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'Ambiente',
+      areaMq: round2(clamp(Number(r.areaMq) || 0, 0.5, 400)),
+      perimeterMl: Number.isFinite(Number(r.perimeterMl)) ? round2(Number(r.perimeterMl)) : undefined,
+      ceilingHeightMeters: Number.isFinite(Number(r.ceilingHeightMeters))
+        ? round2(clamp(Number(r.ceilingHeightMeters), 1.8, 6.0))
+        : undefined,
+      notes: typeof r.notes === 'string' && r.notes.trim() ? r.notes.trim() : undefined,
+    }))
+    .slice(0, 12);
+
   return computeFloorPlanMetrics({
     roomName: typeof obj.roomName === 'string' && obj.roomName.trim() ? obj.roomName.trim() : 'Ambiente Rilevato',
     walls: parsedWalls,
@@ -250,6 +298,8 @@ export function normalizeFloorPlan(raw: unknown): FloorPlan2D | undefined {
     ceilingHeightMeters: ceilingHeight,
     notes: typeof obj.notes === 'string' ? obj.notes.trim() : undefined,
     ambiguitaSettore,
+    mepPoints: mepPoints.length > 0 ? mepPoints : undefined,
+    rooms: rooms.length > 0 ? rooms : undefined,
   });
 }
 
@@ -458,6 +508,49 @@ export function renderFloorPlanSvgString(
   const cadTick = (x: number, y: number) =>
     `<line x1="${x - 3.5}" y1="${y + 3.5}" x2="${x + 3.5}" y2="${y - 3.5}" stroke="${accent}" stroke-width="1.4" />`;
 
+  const mepSvgLayer = (plan.mepPoints ?? [])
+    .map((pt) => {
+      const ratio = clamp(pt.positionPct ?? 50, 14, 86) / 100;
+      let mx = x0 + rectW * ratio;
+      let my = y0 + 12;
+      if (pt.wallId === 'C') {
+        mx = x0 + rectW * ratio;
+        my = y1 - 12;
+      } else if (pt.wallId === 'B') {
+        mx = x1 - 12;
+        my = y0 + rectH * ratio;
+      } else if (pt.wallId === 'D') {
+        mx = x0 + 12;
+        my = y0 + rectH * ratio;
+      }
+      const color =
+        pt.type === 'punto_acqua'
+          ? '#0ea5e9'
+          : pt.type === 'pilastro'
+            ? '#71717a'
+            : pt.type === 'termosifone'
+              ? '#ef4444'
+              : '#f59e0b';
+      const code =
+        pt.type === 'punto_acqua'
+          ? 'H2O'
+          : pt.type === 'pilastro'
+            ? 'PIL'
+            : pt.type === 'termosifone'
+              ? 'RAD'
+              : pt.type === 'quadro_elettrico'
+                ? 'QE'
+                : 'E';
+      if (pt.type === 'pilastro') {
+        return `<rect x="${mx - 6}" y="${my - 6}" width="12" height="12" fill="${color}" stroke="${textMain}" stroke-width="1" />`;
+      }
+      return `<g>
+        <circle cx="${mx}" cy="${my}" r="7.5" fill="${bg}" stroke="${color}" stroke-width="1.4" />
+        <text x="${mx}" y="${my + 2.5}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="5.5" font-weight="800" fill="${color}">${code}</text>
+      </g>`;
+    })
+    .join('\n');
+
   const watermarkLayer = options.watermark
     ? `<g opacity="0.16" transform="rotate(-24 ${vbW / 2} ${vbH / 2})">
         <text x="${vbW / 2}" y="${vbH / 2 - 42}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="28" font-weight="800" fill="#18181b" letter-spacing="0.14em">ANTEPRIMA GRATUITA</text>
@@ -532,6 +625,9 @@ export function renderFloorPlanSvgString(
   ${drawWallOpenings(wB)}
   ${drawWallOpenings(wC)}
   ${drawWallOpenings(wD)}
+
+  <!-- MEP / Structural Markers (Electrical boxes, Water points, Pillars, Radiators) -->
+  ${mepSvgLayer}
 
   <!-- Center Area Readout -->
   <text x="${vbW / 2}" y="${vbH / 2 - 12}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="${textSub}">${titleSafe}</text>

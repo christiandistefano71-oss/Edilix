@@ -102,6 +102,34 @@ const SCHEMA = {
           },
           required: ['wallId', 'sectorLabel', 'question', 'options'],
         },
+        mepPoints: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              type: { type: 'string' },
+              label: { type: 'string' },
+              wallId: { type: 'string' },
+              positionPct: { type: 'number' },
+            },
+            required: ['id', 'type', 'label'],
+          },
+        },
+        rooms: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              areaMq: { type: 'number' },
+              perimeterMl: { type: 'number' },
+              ceilingHeightMeters: { type: 'number' },
+              notes: { type: 'string' },
+            },
+            required: ['name', 'areaMq'],
+          },
+        },
       },
       required: ['roomName', 'ceilingHeightMeters', 'walls'],
     },
@@ -140,7 +168,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ? Number(body.ricaricoPercentuale)
       : 15;
     const tariffa = Number(body.tariffaOraria) > 0 ? Number(body.tariffaOraria) : 45;
-    const images = Array.isArray(body.images) ? body.images.slice(0, 8) : [];
+    const images = Array.isArray(body.images) ? body.images.slice(0, 12) : [];
     const isScan360 = Boolean(body.isScan360);
     const includeFloorPlan = Boolean(body.includeFloorPlan) || isScan360 || images.length >= 2;
     const tipoIntervento = typeof body.tipoIntervento === 'string' ? body.tipoIntervento.trim() : '';
@@ -153,13 +181,20 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const input: Array<{ type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }> = [];
     images.forEach((item, idx) => {
       if (item && typeof item === 'object' && typeof (item as { dataBase64?: unknown }).dataBase64 === 'string') {
-        const img = item as { dataBase64: string; mimeType?: string; compassLabel?: string; angleDeg?: number };
+        const img = item as {
+          dataBase64: string;
+          mimeType?: string;
+          compassLabel?: string;
+          angleDeg?: number;
+          roomName?: string;
+        };
         const cleaned = stripBase64(img.dataBase64, img.mimeType || 'image/jpeg');
         if (cleaned.base64) {
+          const prefix = img.roomName ? `[${img.roomName}] ` : '';
           if (img.compassLabel) {
-            input.push({ type: 'text', text: `Settore ${idx + 1}/${images.length}: ${img.compassLabel}` });
+            input.push({ type: 'text', text: `${prefix}Fotogramma ${idx + 1}/${images.length}: ${img.compassLabel}` });
           } else if (Number.isFinite(Number(img.angleDeg))) {
-            input.push({ type: 'text', text: `Settore ${idx + 1}/${images.length}: ${Math.round(Number(img.angleDeg))}°` });
+            input.push({ type: 'text', text: `${prefix}Fotogramma ${idx + 1}/${images.length}: ${Math.round(Number(img.angleDeg))}°` });
           }
           input.push({ type: 'image', mime_type: cleaned.mimeType, data: cleaned.base64 });
         }
@@ -175,19 +210,19 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         `Tariffa: €${tariffa}/h (ricarico ${ricarico}% applicato separatamente: restituisci prezzi netti).`,
         descrizione ? `Indicazioni:\n${descrizione}` : 'Descrivi solo ciò che è visibile nelle immagini.',
         includeFloorPlan
-          ? 'Ricostruisci sempre "planimetria" con le 4 pareti A-B-C-D stimate in metri, porte/finestre visibili e calcola la distinta materiali esattamente sui m²/ml risultanti.'
+          ? 'Ricostruisci sempre "planimetria" con le 4 pareti A-B-C-D stimate in metri, porte/finestre visibili, "mepPoints" (scatolette, punti acqua, pilastri, termosifoni) e "rooms" se multi-stanza.'
           : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
     });
 
-    const antiDup = isScan360 || images.length >= 4
-      ? ' I fotogrammi rappresentano una rotazione continua a 360° ordinata in senso orario per gradi. Unisci le pareti adiacenti in un unico perimetro chiuso coerente: se una porta o una finestra compare sul bordo destro di un fotogramma e sul bordo sinistro del fotogramma successivo, si tratta della STESSA identica porta/finestra — NON duplicarla mai! Se un settore è sfocato o incompleto, compila "planimetria.ambiguitaSettore" con una domanda mirata e 2-3 opzioni rapide.'
+    const antiDup = isScan360 || images.length >= 3
+      ? ' MEMORIA SPAZIALE CONTINUA: applica Filtro Anti-Specchio (ignora riflessi in specchi o vetrate per non creare stanze doppie) e Memoria di Passaggio (se l’utente ripassa su pareti, porte, finestre, scatolette, punti acqua, pilastri o termosifoni già mappati, unisci senza mai duplicare). Se un settore è sfocato o incompleto, compila "planimetria.ambiguitaSettore".'
       : '';
 
-    const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8).
-Analizza solo ciò che è realmente visibile nelle foto o scritto dall'utente. Non inventare danni o componenti non presenti. Segnala misure/diametri mancanti in "noteTecniche" (e "verificheConsigliate" se diagnostica). Inserisci in "materiali" solo prodotti reali ricercabili su ${fornitore} con prezzi netti medi italiani in Euro (IVA esclusa).${includeFloorPlan ? ' Restituisci sempre il campo "planimetria" con pareti A-B-C-D, porte/finestre e altezza soffitto, calcolando le quantità materiali su quei m²/ml.' : ''}${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
+    const systemInstruction = `Sei il Direttore Lavori senior di EDILIX con 30 anni di esperienza (normative UNI/CEI 64-8): tono deciso, autorevole e concreto.
+Analizza solo ciò che è realmente visibile nelle foto o scritto dall'utente. Non inventare danni o componenti non presenti. Segnala misure/diametri mancanti in "noteTecniche" (e "verificheConsigliate" se diagnostica). Inserisci in "materiali" solo prodotti reali ricercabili su ${fornitore} con prezzi netti medi italiani in Euro (IVA esclusa).${includeFloorPlan ? ' Restituisci sempre il campo "planimetria" con pareti A-B-C-D, porte/finestre, altezza soffitto e impianti visibili in "mepPoints", calcolando le quantità materiali su quei m²/ml.' : ''}${antiDup} Rispondi in italiano rispettando lo schema JSON.`;
 
     const ai = new GoogleGenAI({
       apiKey,

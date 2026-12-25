@@ -1,6 +1,8 @@
 import { ArrowUpRight, Clock, FilePlus2, FolderArchive, HardHat, Radio, Settings, X } from 'lucide-react';
+import type { UserProfileType } from '../types';
 import {
   FREE_QUOTE_LIMIT,
+  PRIVATE_SINGLE_SCAN_PRICE_EUR,
   PRO_PRICE_EUR_MONTH,
   PRO_SCAN_FREE_TRIALS,
   getProScanTrialsRemaining,
@@ -18,6 +20,8 @@ interface SidebarProps {
   proScanTrialsUsed: number;
   pdfsExportedCount?: number;
   isPro: boolean;
+  userType?: UserProfileType;
+  privateSingleScanCredits?: number;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onSelectTab: (tab: ActiveTab) => void;
@@ -34,17 +38,22 @@ export function Sidebar({
   proScanTrialsUsed,
   pdfsExportedCount = 0,
   isPro,
+  userType = 'professionista',
+  privateSingleScanCredits = 0,
   isOpenMobile,
   onCloseMobile,
   onSelectTab,
   onOpenProScan,
   onOpenPaywall,
 }: SidebarProps) {
+  const isPrivate = userType === 'privato';
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof FilePlus2 }> = [
-    { id: 'nuovo', label: 'Nuovo Lavoro', icon: FilePlus2 },
-    ...(hasActiveQuote ? [{ id: 'risultato' as ActiveTab, label: 'Preventivo Attivo', icon: HardHat }] : []),
+    { id: 'nuovo', label: isPrivate ? 'Nuovo Rilievo' : 'Nuovo Lavoro', icon: FilePlus2 },
+    ...(hasActiveQuote
+      ? [{ id: 'risultato' as ActiveTab, label: isPrivate ? 'Stima & Piantina' : 'Preventivo Attivo', icon: HardHat }]
+      : []),
     { id: 'storico', label: `Storico (${quotesCount})`, icon: FolderArchive },
-    { id: 'impostazioni', label: 'Dati Azienda', icon: Settings },
+    { id: 'impostazioni', label: isPrivate ? 'Casa Privata' : 'Dati Azienda', icon: Settings },
   ];
 
   const remainingFree = Math.max(0, FREE_QUOTE_LIMIT - freeQuotesGenerated);
@@ -155,16 +164,24 @@ export function Sidebar({
               />
             </div>
             <p className="mt-2 text-xs text-zinc-500 tabular-nums">
-              {remainingFree > 0
-                ? `${remainingFree} ${remainingFree === 1 ? 'analisi rimasta' : 'analisi rimaste'} · ${pdfsExportedCount} PDF A4`
-                : 'Limite gratuito raggiunto.'}
+              {isPrivate && privateSingleScanCredits > 0
+                ? `${privateSingleScanCredits} ${privateSingleScanCredits === 1 ? 'scansione completa pronta' : 'scansioni complete pronte'}`
+                : remainingFree > 0
+                  ? `${remainingFree} ${remainingFree === 1 ? 'analisi rimasta' : 'analisi rimaste'} · ${pdfsExportedCount} PDF A4`
+                  : 'Limite gratuito raggiunto.'}
             </p>
             <button
               type="button"
               onClick={onOpenPaywall}
-              className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition-all duration-150 hover:bg-amber-400 active:scale-[0.98] whitespace-nowrap"
+              className={`mt-3 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-zinc-950 transition-all duration-150 active:scale-[0.98] whitespace-nowrap ${
+                isPrivate ? 'bg-emerald-500 hover:bg-emerald-400' : 'bg-amber-500 hover:bg-amber-400'
+              }`}
             >
-              <span>Passa a PRO · €{PRO_PRICE_EUR_MONTH}/m</span>
+              <span>
+                {isPrivate
+                  ? `Scansione + PDF · €${PRIVATE_SINGLE_SCAN_PRICE_EUR}`
+                  : `Passa a PRO · €${PRO_PRICE_EUR_MONTH}/m`}
+              </span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>

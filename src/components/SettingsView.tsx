@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Briefcase,
   Building2,
   Check,
   CheckCircle2,
   Compass,
   CreditCard,
   Crown,
+  Home,
   KeyRound,
   Receipt,
   Save,
@@ -18,6 +20,7 @@ import type {
   FiscalRegime,
   PreferredSupplier,
   TradeCategory,
+  UserProfileType,
 } from '../types';
 import {
   FREE_QUOTE_LIMIT,
@@ -110,6 +113,7 @@ export function SettingsView({
   const [activeTab, setActiveTab] = useState<SettingsTab>('profilo');
 
   // Tab 1: Brand & Profile
+  const [userType, setUserType] = useState<UserProfileType>(usageState.userType ?? 'professionista');
   const [companyName, setCompanyName] = useState(usageState.companyName);
   const [companyVat, setCompanyVat] = useState(usageState.companyVat);
   const [companyAddress, setCompanyAddress] = useState(usageState.companyAddress);
@@ -149,6 +153,7 @@ export function SettingsView({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    setUserType(usageState.userType ?? 'professionista');
     setCompanyName(usageState.companyName);
     setCompanyVat(usageState.companyVat);
     setCompanyAddress(usageState.companyAddress);
@@ -193,7 +198,8 @@ export function SettingsView({
   const handleSaveAll = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveSettings({
-      companyName: companyName.trim() || 'Impresa Artigiana',
+      userType,
+      companyName: companyName.trim() || (userType === 'privato' ? 'Casa Privata' : 'Impresa Artigiana'),
       companyVat: companyVat.trim(),
       companyAddress: companyAddress.trim(),
       companyPhone: companyPhone.trim(),
@@ -315,6 +321,58 @@ export function SettingsView({
           onSubmit={handleSaveAll}
           className="space-y-6 rounded-xl border border-zinc-800 bg-[#18181b] p-5 md:p-6"
         >
+          {/* Profile Mode Switcher: Privato vs Professionista */}
+          <div className="space-y-2.5 border-b border-zinc-800 pb-5">
+            <span className="block text-xs font-semibold text-zinc-200">
+              Profilo Account (Privato / Professionista)
+            </span>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="settings-profile-privato"
+                onClick={() => {
+                  setUserType('privato');
+                  onSaveSettings({ userType: 'privato' });
+                }}
+                className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                  userType === 'privato'
+                    ? 'border-emerald-500 bg-emerald-950/30 text-emerald-100'
+                    : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700'
+                }`}
+              >
+                <Home className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <div>
+                  <span className="block text-xs font-bold text-zinc-100">Privato (Casa / Ristrutturazione)</span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-zinc-400">
+                    Scansione singola €19 una tantum, zero P.IVA richiesta.
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-profile-professionista"
+                onClick={() => {
+                  setUserType('professionista');
+                  onSaveSettings({ userType: 'professionista' });
+                }}
+                className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                  userType === 'professionista'
+                    ? 'border-amber-500 bg-amber-500/10 text-amber-100'
+                    : 'border-zinc-800 bg-[#09090b] text-zinc-400 hover:border-zinc-700'
+                }`}
+              >
+                <Briefcase className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <div>
+                  <span className="block text-xs font-bold text-zinc-100">Professionista / Artigiano</span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-zinc-400">
+                    Listini, ricarico %, link magazzini, logo PDF e PRO €39/m.
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Logo upload */}
           <div className="flex flex-col gap-4 border-b border-zinc-800 pb-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">

@@ -16,6 +16,31 @@ export type FiscalRegime = 'ordinario_22' | 'agevolato_10' | 'forfettario_0';
 
 export type QuoteStatus = 'in_attesa' | 'approvato' | 'completato';
 
+export type UserProfileType = 'privato' | 'professionista';
+
+export type MepMarkerType =
+  | 'scatoletta'
+  | 'punto_acqua'
+  | 'pilastro'
+  | 'termosifone'
+  | 'quadro_elettrico';
+
+export interface FloorPlanMepPoint {
+  id: string;
+  type: MepMarkerType;
+  label: string;
+  wallId?: 'A' | 'B' | 'C' | 'D';
+  positionPct?: number;
+}
+
+export interface FloorPlanRoomSummary {
+  name: string;
+  areaMq: number;
+  perimeterMl?: number;
+  ceilingHeightMeters?: number;
+  notes?: string;
+}
+
 export type SurfaceCalcType = 'pittura_rasatura' | 'piastrelle' | 'cavi_tubi';
 
 export interface SurfaceCalcResult {
@@ -81,6 +106,8 @@ export interface FloorPlan2D {
   ceilingHeightMeters: number;
   notes?: string;
   ambiguitaSettore?: FloorPlanAmbiguity;
+  mepPoints?: FloorPlanMepPoint[];
+  rooms?: FloorPlanRoomSummary[];
 }
 
 export interface Scan360CapturedFrame {
@@ -89,6 +116,14 @@ export interface Scan360CapturedFrame {
   compassLabel: string;
   dataUrl: string;
   base64: string;
+  roomName?: string;
+  seqIndex?: number;
+}
+
+export interface ScanRoomCapture {
+  id: string;
+  name: string;
+  frames: Scan360CapturedFrame[];
 }
 
 export interface QuoteRecord {
@@ -138,8 +173,10 @@ export interface AppUsageState {
   freeQuotesGenerated: number;
   proScanTrialsUsed: number;
   scan360Used?: number;
+  privateSingleScanCredits?: number;
   pdfsExportedCount?: number;
   isPro: boolean;
+  userType?: UserProfileType;
   onboardingCompleted: boolean;
   companyName: string;
   companyVat: string;
@@ -172,11 +209,14 @@ export interface AnalyzeRequestPayload {
   tipoIntervento?: ScanInterventionId;
   includeFloorPlan?: boolean;
   isScan360?: boolean;
+  userType?: UserProfileType;
+  rooms?: Array<{ name: string; frameCount: number }>;
   images: Array<{
     mimeType: string;
     dataBase64: string;
     angleDeg?: number;
     compassLabel?: string;
+    roomName?: string;
   }>;
 }
 

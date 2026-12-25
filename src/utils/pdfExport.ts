@@ -5,6 +5,7 @@ import {
   calculateQuoteTotals,
   formatEuro,
   getFiscalRegimeLegalNotice,
+  TECHNICAL_ESTIMATE_PDF_DISCLAIMER,
 } from './quoteMath';
 import { getSupplierDisplayLabel } from './suppliers';
 import { renderFloorPlanSvgString } from './floorPlan';
@@ -526,6 +527,15 @@ export async function generateQuotePdfBlob(
     : 'Data e firma cliente';
   doc.text(clientSigCaption, sigRightX, lineY + 4.5);
 
+  const disclaimerLines = doc.splitTextToSize(TECHNICAL_ESTIMATE_PDF_DISCLAIMER, contentWidth);
+  const disclaimerY = Math.max(lineY + 11, pageHeight - 14);
+  doc.setDrawColor(228, 228, 231);
+  doc.line(margin, disclaimerY - 3.5, pageWidth - margin, disclaimerY - 3.5);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.2);
+  doc.setTextColor(113, 113, 122);
+  doc.text(disclaimerLines, pageWidth / 2, disclaimerY, { align: 'center' });
+
   const blob = doc.output('blob');
   const safeNum = (quote.numeroPreventivo || 'EDILIX').replace(/[^A-Za-z0-9_-]/g, '_');
   const filename = `EDILIX_${safeNum}.pdf`;
@@ -729,6 +739,18 @@ export async function generatePassportPdfBlob(
   doc.line(margin, y + 19, margin + 75, y + 19);
   doc.setFont('helvetica', 'normal');
   doc.text(companyName || 'Impresa Artigiana', margin, y + 23.5);
+
+  const passportDisclaimerLines = doc.splitTextToSize(
+    TECHNICAL_ESTIMATE_PDF_DISCLAIMER,
+    contentWidth,
+  );
+  const passportDisclaimerY = Math.max(y + 30, pageHeight - 14);
+  doc.setDrawColor(228, 228, 231);
+  doc.line(margin, passportDisclaimerY - 3.5, pageWidth - margin, passportDisclaimerY - 3.5);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.2);
+  doc.setTextColor(113, 113, 122);
+  doc.text(passportDisclaimerLines, pageWidth / 2, passportDisclaimerY, { align: 'center' });
 
   const blob = doc.output('blob');
   const safeNum = (quote.numeroPreventivo || 'EDILIX').replace(/[^A-Za-z0-9_-]/g, '_');
