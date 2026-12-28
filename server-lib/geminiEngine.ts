@@ -246,6 +246,24 @@ export const PRO_SCAN_STEP_SCHEMA = {
       type: 'boolean',
       description: 'true solo quando tutti i parametri essenziali sono stati chiariti.',
     },
+    spatialDetections: {
+      type: 'array',
+      description: 'Oggetti tecnici e impiantistici rilevati nel fotogramma per ancoraggio 3D (max 5). Ignora riflessi in specchi marcando isMirrorReflection: true.',
+      items: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'string',
+            description: 'Uno tra: scatoletta, punto_acqua, porta, finestra, pilastro, termosifone, quadro_elettrico, altro.',
+          },
+          label: { type: 'string', description: 'Etichetta breve es. Scatoletta 503, Attacco acqua, Porta 80cm, Pilastro.' },
+          xPct: { type: 'number', description: 'Centro orizzontale nel fotogramma (10-90).' },
+          yPct: { type: 'number', description: 'Centro verticale nel fotogramma (15-80).' },
+          isMirrorReflection: { type: 'boolean', description: 'true se visibile dentro uno specchio o vetrata riflettente.' },
+        },
+        required: ['type', 'label', 'xPct', 'yPct'],
+      },
+    },
     addedItems: {
       type: 'array',
       description: 'SOLO componenti REALI effettivamente riconosciuti nella foto o richiesti esplicitamente a voce dall’artigiano. [] se visibilityStatus != "clear" o se mancano misure fondamentali.',
@@ -427,7 +445,18 @@ REGOLE OBBLIGATORIE:
 }
 
 export async function runProScanStepWithGemini(body: Record<string, unknown>) {
-  const scanMode = body.mode === 'inspect_tap' ? 'inspect_tap' : 'voice_step';
+  const scanMode =
+    body.mode === 'spatial_probe'
+      ? 'spatial_probe'
+      : body.mode === 'inspect_tap'
+        ? 'inspect_tap'
+        : 'voice_step';
+  const currentRoomName =
+    typeof body.currentRoomName === 'string' && body.currentRoomName.trim()
+      ? body.currentRoomName.trim()
+      : 'Stanza';
+  const knownObjectsSummary =
+    typeof body.knownObjectsSummary === 'string' ? body.knownObjectsSummary.trim() : '';
   const tapPointObj = body.tapPoint as { xPct?: unknown; yPct?: unknown } | undefined;
   const tapPoint =
     tapPointObj &&
@@ -459,16 +488,35 @@ export async function runProScanStepWithGemini(body: Record<string, unknown>) {
   const rawAudioMime = typeof body.audioMimeType === 'string' ? body.audioMimeType : 'audio/mp4';
   const cleanedAudio = stripAudioDataUrlPrefix(rawAudio, rawAudioMime);
 
-  if (!transcript && !cleanedImg.base64 && !cleanedAudio.base64) {
+  if (scanMode !== 'spatial_probe' && !transcript && !cleanedImg.base64 && !cleanedAudio.base64) {
     throw new GeminiEngineError(
       400,
       'Fornisci un fotogramma video/foto, un messaggio vocale o un testo da inviare a Gemini.',
     );
   }
+  if (scanMode === 'spatial_probe' && !cleanedImg.base64) {
+    return {
+      visibilityStatus: 'unclear',
+      detectedElement: '',
+      spokenReply: '',
+      followUpQuestions: [],
+      readyToQuote: false,
+      spatialDetections: [],
+      addedItems: [],
+    };
+  }
 
   const ai = createGeminiClient();
 
-  const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
+  const systemInstruction =
+    scanMode === 'spatial_probe'
+      ? `Sei il motore di visione spaziale silenziosa di EDILIX. Analizza velocemente il fotogramma della stanza "${currentRoomName}" e restituisci SOLO gli elementi strutturali e impiantistici chiaramente visibili in "spatialDetections" (max 5): scatoletta (prese/interruttori/503), punto_acqua (attacchi/rubinetti/scarichi/miscelatori/sifoni/lavabi), porta, finestra, pilastro, termosifone, quadro_elettrico.
+REGOLE FERREE:
+1. FILTRO ANTI-SPECCHIO: se un elemento è dentro uno specchio o vetrata riflettente, imposta "isMirrorReflection": true così verrà scartato.
+2. Posizione reale: imposta "xPct" (10-90) e "yPct" (15-80) sul centro effettivo dell'oggetto nel fotogramma.
+3. NON inventare oggetti: se la parete è vuota restituisci "spatialDetections": [].
+4. Lascia sempre "spokenReply": "", "followUpQuestions": [], "addedItems": [].`
+      : `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
 
 REGOLE FERREE:
 1. IDENTIFICAZIONE IMMEDIATA E RISOLUTA (ALTA DEFINIZIONE):
@@ -486,32 +534,41 @@ REGOLE FERREE:
    - Niente elenchi puntati, niente asterischi, niente convenevoli inutili.
 5. VOCI REALI DI PREVENTIVO (${fornitorePreferito}): aggiungi in "addedItems" SOLO prodotti commerciali reali effettivamente concordati o chiaramente necessari, con prezzi netti medi italiani in Euro (IVA esclusa). Se servono ancora misure o conferme, lascia "addedItems": [] e fai 1 domanda tecnica mirata in "followUpQuestions" con opzioni rapide.`;
 
-  const promptText = [
-    `Modalità turno: ${
-      scanMode === 'inspect_tap'
-        ? 'ISPEZIONE AL TOCCO SU FOTOGRAMMA HD'
-        : cleanedAudio.base64
-          ? 'MESSAGGIO VOCALE NATIVO + FOTOGRAMMA HD'
-          : 'FOTOGRAMMA HD + RICHIESTA TECNICA'
-    }.`,
-    tapPoint
-      ? `Coordinate toccate dall'artigiano sul fotogramma: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%. Concentrati esattamente su ciò che si trova in quel punto.`
-      : '',
-    `Settore: ${categoria}. Fornitore: ${fornitorePreferito}. Tariffa oraria: €${tariffaOraria}/h.`,
-    existingItemNames.length > 0
-      ? `Voci già presenti nel preventivo live (non duplicare): ${existingItemNames.join(', ')}`
-      : 'Preventivo live attualmente vuoto.',
-    conversationHistory.length > 0
-      ? `Contesto recente conversazione:\n- ${conversationHistory.join('\n- ')}`
-      : '',
-    cleanedAudio.base64
-      ? 'Ascolta la registrazione audio allegata, trascrivila integralmente in "transcribedUserText" e rispondi tecnicamente riferendoti anche al fotogramma HD allegato.'
-      : transcript
-        ? `Richiesta dell'artigiano: "${transcript}"`
-        : 'Identifica subito il componente principale visibile nel fotogramma HD, descrivilo brevemente e fai una domanda tecnica mirata per il preventivo.',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const promptText =
+    scanMode === 'spatial_probe'
+      ? [
+          `Ambiente corrente: ${currentRoomName}. Settore: ${categoria}.`,
+          knownObjectsSummary
+            ? `Elementi già mappati in memoria spaziale (evita duplicazioni): ${knownObjectsSummary}`
+            : 'Nessun elemento ancora mappato in questa stanza.',
+          'Restituisci gli elementi reali visibili in spatialDetections con coordinate xPct/yPct e flag isMirrorReflection se riflessi in specchio.',
+        ].join('\n')
+      : [
+          `Modalità turno: ${
+            scanMode === 'inspect_tap'
+              ? 'ISPEZIONE AL TOCCO SU FOTOGRAMMA HD'
+              : cleanedAudio.base64
+                ? 'MESSAGGIO VOCALE NATIVO + FOTOGRAMMA HD'
+                : 'FOTOGRAMMA HD + RICHIESTA TECNICA'
+          }.`,
+          tapPoint
+            ? `Coordinate toccate dall'artigiano sul fotogramma: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%. Concentrati esattamente su ciò che si trova in quel punto.`
+            : '',
+          `Settore: ${categoria}. Fornitore: ${fornitorePreferito}. Tariffa oraria: €${tariffaOraria}/h.`,
+          existingItemNames.length > 0
+            ? `Voci già presenti nel preventivo live (non duplicare): ${existingItemNames.join(', ')}`
+            : 'Preventivo live attualmente vuoto.',
+          conversationHistory.length > 0
+            ? `Contesto recente conversazione:\n- ${conversationHistory.join('\n- ')}`
+            : '',
+          cleanedAudio.base64
+            ? 'Ascolta la registrazione audio allegata, trascrivila integralmente in "transcribedUserText" e rispondi tecnicamente riferendoti anche al fotogramma HD allegato.'
+            : transcript
+              ? `Richiesta dell'artigiano: "${transcript}"`
+              : 'Identifica subito il componente principale visibile nel fotogramma HD, descrivilo brevemente e fai una domanda tecnica mirata per il preventivo.',
+        ]
+          .filter(Boolean)
+          .join('\n');
 
   const inputBlocks: Array<
     | { type: 'image'; mime_type: string; data: string }

@@ -152,6 +152,20 @@ const PRO_SCAN_SCHEMA = {
       },
     },
     readyToQuote: { type: 'BOOLEAN' },
+    spatialDetections: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          type: { type: 'STRING' },
+          label: { type: 'STRING' },
+          xPct: { type: 'NUMBER' },
+          yPct: { type: 'NUMBER' },
+          isMirrorReflection: { type: 'BOOLEAN' },
+        },
+        required: ['type', 'label', 'xPct', 'yPct'],
+      },
+    },
     addedItems: {
       type: 'ARRAY',
       items: {
@@ -420,31 +434,45 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
         },
       });
     }
-    const promptText = [
-      `Modalità: ${payload.mode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
-      payload.tapPoint
-        ? `Punto toccato: X=${Math.round(payload.tapPoint.xPct)}%, Y=${Math.round(payload.tapPoint.yPct)}%.`
-        : '',
-      `Settore: ${payload.categoria}. Fornitore: ${fornitore}. Tariffa: €${payload.tariffaOraria}/h.`,
-      payload.existingItemNames && payload.existingItemNames.length > 0
-        ? `Voci già in preventivo (non duplicare): ${payload.existingItemNames.join(', ')}`
-        : 'Preventivo live vuoto.',
-      payload.conversationHistory && payload.conversationHistory.length > 0
-        ? `Storico recente:\n- ${payload.conversationHistory.slice(-6).join('\n- ')}`
-        : '',
-      cleanedAudio.base64
-        ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
-        : payload.transcript
-          ? `Artigiano ha detto: "${payload.transcript}"`
-          : 'Identifica subito ciò che vedi nel fotogramma HD e fai 1 domanda tecnica mirata.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const promptText =
+      payload.mode === 'spatial_probe'
+        ? [
+            `Ambiente: ${payload.currentRoomName || 'Stanza'}. Settore: ${payload.categoria}.`,
+            payload.knownObjectsSummary ? `Già mappati: ${payload.knownObjectsSummary}` : '',
+            'Restituisci solo elementi reali visibili in spatialDetections (scatoletta, punto_acqua, porta, finestra, pilastro, termosifone, quadro_elettrico) con xPct/yPct e isMirrorReflection.',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            `Modalità: ${payload.mode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
+            payload.tapPoint
+              ? `Punto toccato: X=${Math.round(payload.tapPoint.xPct)}%, Y=${Math.round(payload.tapPoint.yPct)}%.`
+              : '',
+            `Settore: ${payload.categoria}. Fornitore: ${fornitore}. Tariffa: €${payload.tariffaOraria}/h.`,
+            payload.existingItemNames && payload.existingItemNames.length > 0
+              ? `Voci già in preventivo (non duplicare): ${payload.existingItemNames.join(', ')}`
+              : 'Preventivo live vuoto.',
+            payload.conversationHistory && payload.conversationHistory.length > 0
+              ? `Storico recente:\n- ${payload.conversationHistory.slice(-6).join('\n- ')}`
+              : '',
+            cleanedAudio.base64
+              ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
+              : payload.transcript
+                ? `Artigiano ha detto: "${payload.transcript}"`
+                : 'Identifica subito ciò che vedi nel fotogramma HD e fai 1 domanda tecnica mirata.',
+          ]
+            .filter(Boolean)
+            .join('\n');
     parts.push({ text: promptText });
+
+    const sysPrompt =
+      payload.mode === 'spatial_probe'
+        ? `Sei il motore di visione spaziale silenziosa di EDILIX per la stanza "${payload.currentRoomName || 'Stanza'}". Restituisci SOLO oggetti tecnici reali in spatialDetections (max 5), marca isMirrorReflection: true se riflessi in specchi, lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
+        : buildTechnicalDirectorSystemPrompt(fornitore, 'pro_scan');
 
     const parsed = (await callDirectGeminiRest(
       directKey,
-      buildTechnicalDirectorSystemPrompt(fornitore, 'pro_scan'),
+      sysPrompt,
       parts,
       PRO_SCAN_SCHEMA,
     )) as ProScanStepResponse;

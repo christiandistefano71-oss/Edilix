@@ -253,15 +253,48 @@ export interface TechnicalFollowUpQuestion {
 
 export type ScanVisibilityStatus = 'clear' | 'dark' | 'blurry' | 'unclear' | 'covered';
 
+export type SpatialAnchorType =
+  | 'scatoletta'
+  | 'punto_acqua'
+  | 'porta'
+  | 'finestra'
+  | 'pilastro'
+  | 'termosifone'
+  | 'quadro_elettrico'
+  | 'altro';
+
+export interface SpatialDetectedObject {
+  type: SpatialAnchorType;
+  label: string;
+  xPct: number;
+  yPct: number;
+  isMirrorReflection?: boolean;
+}
+
+export interface SpatialAnchor {
+  id: string;
+  type: SpatialAnchorType;
+  label: string;
+  roomName: string;
+  headingDeg: number;
+  pitchDeg: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  hits: number;
+}
+
 export interface ProScanStepRequest {
   transcript: string;
   audioBase64?: string;
   audioMimeType?: string;
-  mode?: 'voice_step' | 'inspect_tap';
+  mode?: 'voice_step' | 'inspect_tap' | 'spatial_probe';
   tapPoint?: {
     xPct: number;
     yPct: number;
   };
+  currentRoomName?: string;
+  currentHeadingDeg?: number;
+  knownObjectsSummary?: string;
   categoria: TradeCategory;
   fornitorePreferito: PreferredSupplier;
   tariffaOraria: number;
@@ -280,6 +313,7 @@ export interface ProScanStepResponse {
   arBox?: ArHighlightBox;
   followUpQuestions?: TechnicalFollowUpQuestion[];
   readyToQuote?: boolean;
+  spatialDetections?: SpatialDetectedObject[];
   addedItems: Array<{
     nome: string;
     quantita: number;

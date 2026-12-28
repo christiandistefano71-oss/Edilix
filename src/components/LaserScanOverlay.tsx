@@ -1,329 +1,394 @@
-import { AlertTriangle, Check, Compass } from 'lucide-react';
+import { useEffect, useMemo, useRef } from 'react';
+import { Radio } from 'lucide-react';
+import type { SpatialAnchor } from '../types';
 import {
-  SCAN_360_SECTORS,
-  getEstimatedWallPreviewLabel,
-  getSpatialScanGuidanceText,
-} from '../utils/scan360';
+  extractSobelEdgeCloud,
+  formatSpatialMemoryPillText,
+  getSpatialAnchorGlyph,
+  projectSpatialAnchorToScreen,
+  type ExtractedEdgeCloud,
+} from '../utils/spatialEngine';
 
 interface LaserScanOverlayProps {
   active: boolean;
-  interventionLabel: string;
-  currentRoomName?: string;
-  totalRoomsCount?: number;
-  totalFramesCaptured?: number;
-  capturedSectorIndices: number[];
+  videoElement: HTMLVideoElement | null;
+  staticPhotoUrl?: string | null;
+  currentRoomName: string;
+  totalRoomsCount: number;
+  spatialAnchors: SpatialAnchor[];
   currentHeadingDeg: number;
-  isTooFast: boolean;
+  currentPitchDeg: number;
+  isProbingBackground: boolean;
   gyroPermissionState: 'idle' | 'granted' | 'denied' | 'unsupported';
 }
 
-function buildSectorWedgePath(
-  cx: number,
-  cy: number,
-  rInner: number,
-  rOuter: number,
-  centerDeg: number,
-): string {
-  const half = 20; // 40° visual wedge inside 45° slot leaving clean 5° gap
-  const startRad = ((centerDeg - half - 90) * Math.PI) / 180;
-  const endRad = ((centerDeg + half - 90) * Math.PI) / 180;
-
-  const x1 = cx + rOuter * Math.cos(startRad);
-  const y1 = cy + rOuter * Math.sin(startRad);
-  const x2 = cx + rOuter * Math.cos(endRad);
-  const y2 = cy + rOuter * Math.sin(endRad);
-  const x3 = cx + rInner * Math.cos(endRad);
-  const y3 = cy + rInner * Math.sin(endRad);
-  const x4 = cx + rInner * Math.cos(startRad);
-  const y4 = cy + rInner * Math.sin(startRad);
-
-  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOuter} ${rOuter} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${rInner} ${rInner} 0 0 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
-}
+const SAMPLE_WIDTH = 96;
+const SAMPLE_HEIGHT = 128;
 
 export function LaserScanOverlay({
   active,
-  interventionLabel,
-  currentRoomName = 'Soggiorno',
-  totalRoomsCount = 1,
-  totalFramesCaptured,
-  capturedSectorIndices,
+  videoElement,
+  staticPhotoUrl,
+  currentRoomName,
+  totalRoomsCount,
+  spatialAnchors,
   currentHeadingDeg,
-  isTooFast,
+  currentPitchDeg,
+  isProbingBackground,
   gyroPermissionState,
 }: LaserScanOverlayProps) {
-  if (!active) return null;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const edgeCloudRef = useRef<ExtractedEdgeCloud>({ points: [], segments: [] });
+  const headingRef = useRef<number>(currentHeadingDeg);
+  const pitchRef = useRef<number>(currentPitchDeg);
+  const videoRef = useRef<HTMLVideoElement | null>(videoElement);
+  const staticImgRef = useRef<HTMLImageElement | null>(null);
+  const lastSampleTsRef = useRef<number>(0);
 
-  const capturedSet = new Set(capturedSectorIndices);
-  const capturedCount = capturedSet.size;
-  const displayedFrames =
-    typeof totalFramesCaptured === 'number' ? totalFramesCaptured : capturedCount;
-  const hasCaptures = displayedFrames > 0;
-  const isComplete = false;
-  const guidanceText = getSpatialScanGuidanceText(
-    currentRoomName,
-    capturedCount,
-    totalRoomsCount,
-    isTooFast,
+  useEffect(() => {
+    headingRef.current = currentHeadingDeg;
+  }, [currentHeadingDeg]);
+
+  useEffect(() => {
+    pitchRef.current = currentPitchDeg;
+  }, [currentPitchDeg]);
+
+  useEffect(() => {
+    videoRef.current = videoElement;
+  }, [videoElement]);
+
+  // Decode static photo once if photo fallback is active
+  useEffect(() => {
+    if (!staticPhotoUrl) {
+      staticImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      staticImgRef.current = img;
+      // Extract initial edges from loaded photo immediately
+      const sampler = samplerCanvasRef.current ?? document.createElement('canvas');
+      samplerCanvasRef.current = sampler;
+      sampler.width = SAMPLE_WIDTH;
+      sampler.height = SAMPLE_HEIGHT;
+      const sctx = sampler.getContext('2d', { willReadFrequently: true });
+      if (!sctx) return;
+      sctx.drawImage(img, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+      const data = sctx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT).data;
+      edgeCloudRef.current = extractSobelEdgeCloud(data, SAMPLE_WIDTH, SAMPLE_HEIGHT, 44, 170);
+    };
+    img.src = staticPhotoUrl;
+  }, [staticPhotoUrl]);
+
+  // 60fps real-time spatial LiDAR canvas loop: Sobel edge lines + glowing depth micro-points
+  useEffect(() => {
+    if (!active) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (!samplerCanvasRef.current) {
+      samplerCanvasRef.current = document.createElement('canvas');
+      samplerCanvasRef.current.width = SAMPLE_WIDTH;
+      samplerCanvasRef.current.height = SAMPLE_HEIGHT;
+    }
+    const sampler = samplerCanvasRef.current;
+    const sctx = sampler.getContext('2d', { willReadFrequently: true });
+
+    let rafId = 0;
+    const startTs = performance.now();
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = parent.clientWidth || window.innerWidth;
+      const h = parent.clientHeight || window.innerHeight;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    };
+
+    resize();
+    window.addEventListener('resize', resize);
+
+    const drawFrame = (now: number) => {
+      const w = canvas.clientWidth || window.innerWidth;
+      const h = canvas.clientHeight || window.innerHeight;
+
+      // Sample real video frames at ~12Hz for smooth low-power edge detection
+      const vid = videoRef.current;
+      if (
+        sctx &&
+        vid &&
+        vid.readyState >= 2 &&
+        vid.videoWidth > 0 &&
+        vid.videoHeight > 0 &&
+        now - lastSampleTsRef.current >= 82
+      ) {
+        lastSampleTsRef.current = now;
+        try {
+          sctx.drawImage(vid, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+          const pixels = sctx.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT).data;
+          edgeCloudRef.current = extractSobelEdgeCloud(
+            pixels,
+            SAMPLE_WIDTH,
+            SAMPLE_HEIGHT,
+            46,
+            165,
+          );
+        } catch {
+          // ignore tainted frame errors gracefully
+        }
+      }
+
+      ctx.clearRect(0, 0, w, h);
+
+      const elapsedSec = (now - startTs) / 1000;
+      const sweepY = ((elapsedSec * 0.28) % 1) * h;
+
+      // 1. Subtle breathing spatial scan wave line
+      const waveGrad = ctx.createLinearGradient(0, sweepY - 36, 0, sweepY + 36);
+      waveGrad.addColorStop(0, 'rgba(52, 211, 153, 0)');
+      waveGrad.addColorStop(0.5, 'rgba(245, 158, 11, 0.16)');
+      waveGrad.addColorStop(1, 'rgba(52, 211, 153, 0)');
+      ctx.fillStyle = waveGrad;
+      ctx.fillRect(0, sweepY - 36, w, 72);
+
+      // Compute exact rendered media rectangle (object-cover for live video, object-contain for static photo)
+      let drawX = 0;
+      let drawY = 0;
+      let drawW = w;
+      let drawH = h;
+      const vidForBounds = videoRef.current;
+      const staticImg = staticImgRef.current;
+      if (staticImg && staticImg.naturalWidth > 0 && staticImg.naturalHeight > 0) {
+        const scale = Math.min(w / staticImg.naturalWidth, h / staticImg.naturalHeight);
+        drawW = staticImg.naturalWidth * scale;
+        drawH = staticImg.naturalHeight * scale;
+        drawX = (w - drawW) / 2;
+        drawY = (h - drawH) / 2;
+      } else if (vidForBounds && vidForBounds.videoWidth > 0 && vidForBounds.videoHeight > 0) {
+        const scale = Math.max(w / vidForBounds.videoWidth, h / vidForBounds.videoHeight);
+        drawW = vidForBounds.videoWidth * scale;
+        drawH = vidForBounds.videoHeight * scale;
+        drawX = (w - drawW) / 2;
+        drawY = (h - drawH) / 2;
+      }
+
+      const cloud = edgeCloudRef.current;
+
+      // 2. Real detected edge laser segments (thin amber vertical + emerald horizontal)
+      if (cloud.segments.length > 0) {
+        ctx.lineCap = 'round';
+        for (const seg of cloud.segments) {
+          const x1 = drawX + seg.x1 * drawW;
+          const y1 = drawY + seg.y1 * drawH;
+          const x2 = drawX + seg.x2 * drawW;
+          const y2 = drawY + seg.y2 * drawH;
+          const distToWave = Math.abs((y1 + y2) / 2 - sweepY);
+          const boost = distToWave < 90 ? 0.35 * (1 - distToWave / 90) : 0;
+          const alpha = Math.min(0.9, 0.34 + seg.strength * 0.34 + boost);
+
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.lineWidth = 1.2 + seg.strength * 1.0;
+          ctx.strokeStyle =
+            seg.orientation === 'v'
+              ? `rgba(245, 158, 11, ${alpha.toFixed(2)})`
+              : `rgba(52, 211, 153, ${alpha.toFixed(2)})`;
+          ctx.stroke();
+        }
+      }
+
+      // 3. LiDAR micro-point cloud along real structural edges
+      if (cloud.points.length > 0) {
+        for (let i = 0; i < cloud.points.length; i++) {
+          const pt = cloud.points[i];
+          const px = drawX + pt.x * drawW;
+          const py = drawY + pt.y * drawH;
+          const distToWave = Math.abs(py - sweepY);
+          const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 4 + i * 0.7);
+          const nearWave = distToWave < 75 ? 1 - distToWave / 75 : 0;
+          const r = 1.3 + pt.strength * 1.25 + nearWave * 1.3;
+          const alpha = Math.min(0.96, 0.32 + pt.strength * 0.4 + nearWave * 0.28 + pulse * 0.08);
+
+          ctx.beginPath();
+          ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.fillStyle =
+            pt.orientation === 'v'
+              ? `rgba(251, 191, 36, ${alpha.toFixed(2)})`
+              : `rgba(52, 211, 153, ${alpha.toFixed(2)})`;
+          ctx.fill();
+        }
+      } else {
+        // Minimal ambient spatial reticle dots when camera surface is flat/empty
+        const driftX = (headingRef.current % 36) - 18;
+        const driftY = Math.max(-18, Math.min(18, pitchRef.current * 0.4));
+        const cols = 7;
+        const rows = 9;
+        for (let r = 1; r < rows; r++) {
+          for (let c = 1; c < cols; c++) {
+            const px = (c / cols) * w + driftX;
+            const py = (r / rows) * h + driftY;
+            const distToWave = Math.abs(py - sweepY);
+            const near = distToWave < 95 ? 1 - distToWave / 95 : 0;
+            ctx.beginPath();
+            ctx.arc(px, py, 1.0 + near * 1.4, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(245, 158, 11, ${(0.14 + near * 0.45).toFixed(2)})`;
+            ctx.fill();
+          }
+        }
+      }
+
+      // 4. Center precision spatial horizon brackets (ultra thin, unobtrusive)
+      const cx = w / 2;
+      const cy = h * 0.46;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(cx - 18, cy);
+      ctx.lineTo(cx - 6, cy);
+      ctx.moveTo(cx + 6, cy);
+      ctx.lineTo(cx + 18, cy);
+      ctx.moveTo(cx, cy - 18);
+      ctx.lineTo(cx, cy - 6);
+      ctx.moveTo(cx, cy + 6);
+      ctx.lineTo(cx, cy + 18);
+      ctx.stroke();
+
+      rafId = requestAnimationFrame(drawFrame);
+    };
+
+    rafId = requestAnimationFrame(drawFrame);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+    };
+  }, [active]);
+
+  const projectedAnchors = useMemo(() => {
+    return spatialAnchors
+      .map((anchor) =>
+        projectSpatialAnchorToScreen(anchor, currentHeadingDeg, currentPitchDeg),
+      )
+      .filter((p) => p.visible);
+  }, [spatialAnchors, currentHeadingDeg, currentPitchDeg]);
+
+  const memoryPillText = useMemo(
+    () => formatSpatialMemoryPillText(spatialAnchors),
+    [spatialAnchors],
   );
 
-  // Apple Measure-style corner pin unlock progression across the 8 sectors
-  const leftCornerLocked = capturedCount >= 1;
-  const rightCornerLocked = capturedCount >= 2;
-  const wallNumber = Math.min(4, Math.floor(capturedCount / 2) + 1);
-  const liveWallLabel = getEstimatedWallPreviewLabel(wallNumber, capturedCount);
+  if (!active) return null;
 
   return (
     <>
-      {/* 60fps Apple Measure Laser Grid, Floor-Wall Perimeter & Anchor Pins (pointer-events-none so 0ms tap passes through) */}
+      {/* 60fps Transparent Real-Time LiDAR Edge & Micro-Point Cloud Canvas */}
       <div
         aria-hidden="true"
         data-testid="lidar-laser-overlay"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
-        {/* Subtle CAD perspective grid */}
-        <div
-          className="absolute inset-0 opacity-20"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, rgba(245,158,11,0.3) 1px, transparent 1px), linear-gradient(to bottom, rgba(52,211,153,0.22) 1px, transparent 1px)',
-            backgroundSize: '48px 48px',
-            maskImage:
-              'radial-gradient(ellipse 85% 65% at 50% 45%, rgba(0,0,0,0.95) 20%, transparent 90%)',
-            WebkitMaskImage:
-              'radial-gradient(ellipse 85% 65% at 50% 45%, rgba(0,0,0,0.95) 20%, transparent 90%)',
-          }}
+        <canvas
+          ref={canvasRef}
+          data-testid="spatial-lidar-canvas"
+          className="h-full w-full"
         />
-
-        {/* Sweeping vertical & horizontal LiDAR scan beams */}
-        <div className="animate-laser-sweep-y absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-amber-400/90 to-transparent shadow-[0_0_14px_2px_rgba(245,158,11,0.6)]" />
-        <div className="animate-laser-sweep-x absolute inset-y-0 left-0 w-[1.5px] bg-gradient-to-b from-transparent via-emerald-400/80 to-transparent shadow-[0_0_12px_2px_rgba(52,211,153,0.45)]" />
-
-        {/* Apple Measure SVG Floor-Wall Perimeter + Vertical Corner Lines + Live Dimension Badges */}
-        <svg
-          className="absolute inset-0 h-full w-full"
-          viewBox="0 0 390 844"
-          preserveAspectRatio="none"
-        >
-          {/* Left vertical wall-corner laser guide */}
-          <line
-            x1="64"
-            y1="250"
-            x2="64"
-            y2="545"
-            stroke={leftCornerLocked ? '#f59e0b' : 'rgba(245,158,11,0.4)'}
-            strokeWidth="1.6"
-            strokeDasharray="6 5"
-          />
-          {/* Right vertical wall-corner laser guide */}
-          <line
-            x1="326"
-            y1="250"
-            x2="326"
-            y2="545"
-            stroke={rightCornerLocked ? '#34d399' : 'rgba(245,158,11,0.4)'}
-            strokeWidth="1.6"
-            strokeDasharray="6 5"
-          />
-          {/* Floor-wall laser perimeter base line */}
-          <line
-            x1="18"
-            y1="560"
-            x2="64"
-            y2="545"
-            stroke="rgba(245,158,11,0.55)"
-            strokeWidth="1.6"
-            strokeDasharray="5 4"
-          />
-          <line
-            x1="64"
-            y1="545"
-            x2="326"
-            y2="545"
-            stroke={isComplete ? '#34d399' : '#f59e0b'}
-            strokeWidth="2.4"
-            strokeDasharray="8 5"
-          />
-          <line
-            x1="326"
-            y1="545"
-            x2="372"
-            y2="560"
-            stroke="rgba(245,158,11,0.55)"
-            strokeWidth="1.6"
-            strokeDasharray="5 4"
-          />
-          {/* Ceiling-wall subtle dashed line */}
-          <line
-            x1="64"
-            y1="250"
-            x2="326"
-            y2="250"
-            stroke="rgba(255,255,255,0.28)"
-            strokeWidth="1.2"
-            strokeDasharray="5 5"
-          />
-
-          {/* Glowing amber circular anchor pins locked onto room corners */}
-          {[
-            { cx: 64, cy: 545, locked: leftCornerLocked },
-            { cx: 326, cy: 545, locked: rightCornerLocked },
-            { cx: 64, cy: 250, locked: capturedCount >= 3 },
-            { cx: 326, cy: 250, locked: capturedCount >= 4 },
-          ].map((pin, idx) => (
-            <g key={idx}>
-              <circle
-                cx={pin.cx}
-                cy={pin.cy}
-                r={pin.locked ? '10' : '7'}
-                fill={pin.locked ? 'rgba(245,158,11,0.22)' : 'rgba(255,255,255,0.08)'}
-                stroke={pin.locked ? '#f59e0b' : 'rgba(245,158,11,0.5)'}
-                strokeWidth="1.5"
-              />
-              <circle
-                cx={pin.cx}
-                cy={pin.cy}
-                r="3.2"
-                fill={pin.locked ? '#fbbf24' : '#fde68a'}
-              />
-            </g>
-          ))}
-        </svg>
-
-        {/* Floating Apple Measure Live Quote Pills */}
-        <div
-          data-testid="live-wall-measure-badge"
-          className="absolute left-1/2 top-[62.5%] -translate-x-1/2 rounded-full border border-amber-400/60 bg-zinc-950/80 px-3 py-1 font-mono text-[11px] font-bold text-amber-300 shadow-lg backdrop-blur-md whitespace-nowrap"
-        >
-          {liveWallLabel}
-        </div>
-        <div
-          data-testid="live-height-measure-badge"
-          className="absolute left-4 top-[44%] -translate-y-1/2 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-200 backdrop-blur-md whitespace-nowrap"
-        >
-          Altezza: ~2.70m
-        </div>
       </div>
 
-      {/* Top HUD Bar: Left Guidance / Speed Warning + Right 8-Sector 360° Compass Radar (ZERO manual shutter button!) */}
+      {/* Gyro + Optical World-Locked Floating 3D Badges */}
+      <div
+        aria-hidden="true"
+        data-testid="spatial-anchors-layer"
+        className="pointer-events-none absolute inset-0 overflow-hidden"
+      >
+        {projectedAnchors.map((item) => {
+          const isWater = item.anchor.type === 'punto_acqua';
+          const isElec =
+            item.anchor.type === 'scatoletta' || item.anchor.type === 'quadro_elettrico';
+          const badgeColors = isWater
+            ? 'border-sky-400/80 bg-zinc-950/88 text-sky-200 shadow-[0_0_18px_rgba(56,189,248,0.28)]'
+            : isElec
+              ? 'border-amber-400/85 bg-zinc-950/88 text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.3)]'
+              : 'border-emerald-400/85 bg-zinc-950/88 text-emerald-200 shadow-[0_0_18px_rgba(52,211,153,0.28)]';
+          const dotColor = isWater
+            ? 'bg-sky-400'
+            : isElec
+              ? 'bg-amber-400'
+              : 'bg-emerald-400';
+
+          return (
+            <div
+              key={item.anchor.id}
+              data-testid="spatial-floating-badge"
+              className="absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-150"
+              style={{
+                left: `${item.xPct}%`,
+                top: `${item.yPct}%`,
+                opacity: Math.max(0.25, item.edgeWeight),
+              }}
+            >
+              <div className="flex flex-col items-center">
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold backdrop-blur-md whitespace-nowrap ${badgeColors}`}
+                >
+                  <span aria-hidden="true">{getSpatialAnchorGlyph(item.anchor.type)}</span>
+                  <span>{item.anchor.label}</span>
+                </div>
+                <div className="h-3 w-[1.5px] bg-white/60" />
+                <span className={`h-2.5 w-2.5 rounded-full ring-2 ring-white/80 ${dotColor}`} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Non-overlapping top status row: Room chip (left) + Silent Spatial Memory Pill (right) */}
       <div
         data-hud-overlay="true"
-        data-testid="guided-scan-radar"
-        className="pointer-events-none absolute inset-x-0 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.3rem))] z-20 mx-auto flex max-w-xl items-start justify-between gap-2.5 px-3"
+        className="pointer-events-none absolute inset-x-3 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.25rem))] z-20 flex items-center justify-between gap-2"
       >
-        {/* Left Guidance & Rotation Velocity Alert */}
         <div
-          data-testid={isTooFast ? 'speed-warning-banner' : 'scan360-guidance-banner'}
-          className={`min-w-0 flex-1 rounded-2xl border px-3 py-2.5 backdrop-blur-xl transition-colors duration-200 ${
-            isTooFast
-              ? 'border-red-500/80 bg-red-950/85 text-red-100'
-              : isComplete
-                ? 'border-emerald-500/60 bg-emerald-950/78 text-emerald-100'
-                : 'border-amber-500/35 bg-zinc-950/78 text-zinc-100'
-          }`}
+          data-testid="spatial-room-chip"
+          title={gyroPermissionState === 'denied' ? 'Bussola non attiva' : undefined}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-100 backdrop-blur-xl whitespace-nowrap"
         >
-          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
-            {isTooFast ? (
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
-            ) : isComplete ? (
-              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <Compass className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
-            )}
-            <span
-              className={`truncate ${
-                isTooFast ? 'text-red-300' : isComplete ? 'text-emerald-300' : 'text-amber-400'
-              }`}
-            >
-              {isTooFast
-                ? 'Velocità elevata'
-                : `${currentRoomName} · ${totalRoomsCount} ${totalRoomsCount === 1 ? 'stanza' : 'stanze'} · ${interventionLabel}`}
-            </span>
-          </div>
-          <p
-            data-testid="guided-step-instruction"
-            className="mt-0.5 text-[11.5px] font-medium leading-tight line-clamp-3"
-          >
-            {guidanceText}
-          </p>
-          {gyroPermissionState === 'denied' && !isComplete && (
-            <p className="mt-1 text-[10px] text-amber-300/90">
-              Sensore bussola bloccato da Safari: attiva &quot;Movimento e orientamento&quot; o ruota lentamente.
-            </p>
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isProbingBackground ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+            }`}
+            aria-hidden="true"
+          />
+          <span>{currentRoomName}</span>
+          {totalRoomsCount > 1 && (
+            <span className="text-zinc-400">· {totalRoomsCount}</span>
           )}
         </div>
 
-        {/* Right: 8-Sector 360° Compass Radar SVG */}
-        <div
-          data-testid="compass-radar-360"
-          className="relative flex h-[78px] w-[78px] shrink-0 flex-col items-center justify-center rounded-2xl border border-white/15 bg-zinc-950/82 p-1 backdrop-blur-xl shadow-lg"
-        >
-          <svg viewBox="0 0 80 80" className="h-[68px] w-[68px]" aria-label="Radar Bussola 360 gradi">
-            {/* Background ring */}
-            <circle cx="40" cy="40" r="34" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
-            <circle cx="40" cy="40" r="20" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" strokeDasharray="2 2" />
-
-            {/* 8 Compass Sector Wedges */}
-            {SCAN_360_SECTORS.map((sector) => {
-              const isCaptured = capturedSet.has(sector.index);
-              return (
-                <path
-                  key={sector.index}
-                  data-testid={`radar-sector-${sector.index}`}
-                  data-captured={isCaptured ? 'true' : 'false'}
-                  d={buildSectorWedgePath(40, 40, 21, 33, sector.angleDeg)}
-                  fill={isCaptured ? '#10b981' : 'rgba(255,255,255,0.12)'}
-                  stroke={isCaptured ? '#34d399' : 'rgba(255,255,255,0.18)'}
-                  strokeWidth="0.6"
-                  className="transition-colors duration-200"
-                />
-              );
-            })}
-
-            {/* Live Heading Needle */}
-            <g transform={`rotate(${currentHeadingDeg} 40 40)`}>
-              <line x1="40" y1="40" x2="40" y2="10" stroke="#f59e0b" strokeWidth="1.8" strokeLinecap="round" />
-              <circle cx="40" cy="10" r="2.2" fill="#fbbf24" />
-            </g>
-
-            {/* Cardinal N marker */}
-            <text
-              x="40"
-              y="6"
-              textAnchor="middle"
-              fontFamily="ui-monospace, monospace"
-              fontSize="6"
-              fontWeight="800"
-              fill="#fbbf24"
-            >
-              N
-            </text>
-
-            {/* Center real frame counter (zero fake percentages) */}
-            <text
-              data-testid="room-frames-count"
-              x="40"
-              y="39"
-              textAnchor="middle"
-              fontFamily="ui-monospace, monospace"
-              fontSize="13"
-              fontWeight="800"
-              fill={hasCaptures ? '#34d399' : '#f4f4f5'}
-            >
-              {displayedFrames}
-            </text>
-            <text
-              x="40"
-              y="48"
-              textAnchor="middle"
-              fontFamily="ui-monospace, monospace"
-              fontSize="5.5"
-              fontWeight="700"
-              fill="#a1a1aa"
-            >
-              {displayedFrames === 1 ? 'FOTO' : 'FOTO'}
-            </text>
-          </svg>
-        </div>
+        {(memoryPillText || isProbingBackground) && (
+          <div
+            data-testid="spatial-memory-pill"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-zinc-950/82 px-2.5 py-1.5 text-[10.5px] font-semibold text-emerald-200 backdrop-blur-xl"
+          >
+            <Radio
+              className={`h-3 w-3 shrink-0 ${
+                isProbingBackground ? 'animate-pulse text-emerald-400' : 'text-amber-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="truncate whitespace-nowrap">
+              {memoryPillText || 'Scansione live'}
+            </span>
+          </div>
+        )}
       </div>
     </>
   );

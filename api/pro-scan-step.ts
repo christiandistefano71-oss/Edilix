@@ -73,6 +73,20 @@ const SCHEMA = {
       },
     },
     readyToQuote: { type: 'boolean' },
+    spatialDetections: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          label: { type: 'string' },
+          xPct: { type: 'number' },
+          yPct: { type: 'number' },
+          isMirrorReflection: { type: 'boolean' },
+        },
+        required: ['type', 'label', 'xPct', 'yPct'],
+      },
+    },
     addedItems: {
       type: 'array',
       items: {
@@ -111,7 +125,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         ? (JSON.parse(req.body) as Record<string, unknown>)
         : ((req.body ?? {}) as Record<string, unknown>);
 
-    const scanMode = body.mode === 'inspect_tap' ? 'inspect_tap' : 'voice_step';
+    const scanMode =
+      body.mode === 'spatial_probe'
+        ? 'spatial_probe'
+        : body.mode === 'inspect_tap'
+          ? 'inspect_tap'
+          : 'voice_step';
+    const currentRoomName =
+      typeof body.currentRoomName === 'string' && body.currentRoomName.trim()
+        ? body.currentRoomName.trim()
+        : 'Stanza';
+    const knownObjectsSummary =
+      typeof body.knownObjectsSummary === 'string' ? body.knownObjectsSummary.trim() : '';
     const tapPointObj = body.tapPoint as { xPct?: unknown; yPct?: unknown } | undefined;
     const tapPoint =
       tapPointObj && Number.isFinite(Number(tapPointObj.xPct)) && Number.isFinite(Number(tapPointObj.yPct))
@@ -145,7 +170,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return;
     }
 
-    const systemInstruction = `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza (UNI/CEI 64-8, tubi 32/40/50/110 mm, miscelatori, sifoni, quadri elettrici, prese, pareti, infissi, crepe).
+    const systemInstruction =
+      scanMode === 'spatial_probe'
+        ? `Sei il motore di visione spaziale silenziosa di EDILIX per la stanza "${currentRoomName}". Restituisci SOLO oggetti tecnici/impiantistici realmente visibili in "spatialDetections" (max 5): scatoletta, punto_acqua, porta, finestra, pilastro, termosifone, quadro_elettrico. Marca isMirrorReflection: true se riflessi in specchi. Lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
+        : `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza (UNI/CEI 64-8, tubi 32/40/50/110 mm, miscelatori, sifoni, quadri elettrici, prese, pareti, infissi, crepe).
 
 REGOLE FERREE:
 1. IDENTIFICA SUBITO I COMPONENTI (anche a 1-2 m di distanza e con normale luce interna): usa "visibilityStatus": "clear" in ogni caso in cui si distinguono oggetti, pareti, rubinetti, sifoni, quadri, prese, infissi o crepe.
@@ -162,25 +190,34 @@ REGOLE FERREE:
     if (cleanedImg.base64) {
       input.push({ type: 'image', mime_type: cleanedImg.mimeType, data: cleanedImg.base64 });
     }
-    if (cleanedAudio.base64) {
+    if (cleanedAudio.base64 && scanMode !== 'spatial_probe') {
       input.push({ type: 'audio', mime_type: cleanedAudio.mimeType, data: cleanedAudio.base64 });
     }
     input.push({
       type: 'text',
-      text: [
-        `Modalità: ${scanMode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
-        tapPoint ? `Coordinate toccate: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%.` : '',
-        `Settore: ${categoria}. Fornitore: ${fornitore}. Tariffa: €${tariffa}/h.`,
-        existingItemNames.length > 0 ? `Voci già in preventivo: ${existingItemNames.join(', ')}` : 'Preventivo live vuoto.',
-        conversationHistory.length > 0 ? `Ultime battute:\n- ${conversationHistory.join('\n- ')}` : '',
-        cleanedAudio.base64
-          ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
-          : transcript
-            ? `L'artigiano ha detto: "${transcript}"`
-            : 'Identifica subito l’oggetto visibile nel fotogramma HD e fai la domanda tecnica più utile.',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      text:
+        scanMode === 'spatial_probe'
+          ? [
+              `Ambiente: ${currentRoomName}. Settore: ${categoria}.`,
+              knownObjectsSummary ? `Già mappati: ${knownObjectsSummary}` : '',
+              'Restituisci solo elementi reali visibili in spatialDetections con xPct/yPct e isMirrorReflection.',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : [
+              `Modalità: ${scanMode === 'inspect_tap' ? 'ISPEZIONE AL TOCCO HD' : cleanedAudio.base64 ? 'VOCALE + FOTO HD' : 'DOMANDA + FOTO HD'}.`,
+              tapPoint ? `Coordinate toccate: X=${Math.round(tapPoint.xPct)}%, Y=${Math.round(tapPoint.yPct)}%.` : '',
+              `Settore: ${categoria}. Fornitore: ${fornitore}. Tariffa: €${tariffa}/h.`,
+              existingItemNames.length > 0 ? `Voci già in preventivo: ${existingItemNames.join(', ')}` : 'Preventivo live vuoto.',
+              conversationHistory.length > 0 ? `Ultime battute:\n- ${conversationHistory.join('\n- ')}` : '',
+              cleanedAudio.base64
+                ? 'Ascolta il file audio allegato in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi osservando il fotogramma HD.'
+                : transcript
+                  ? `L'artigiano ha detto: "${transcript}"`
+                  : 'Identifica subito l’oggetto visibile nel fotogramma HD e fai la domanda tecnica più utile.',
+            ]
+              .filter(Boolean)
+              .join('\n'),
     });
 
     const ai = new GoogleGenAI({
