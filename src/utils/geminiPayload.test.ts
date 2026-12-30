@@ -17,8 +17,8 @@ import {
 
 test('GEMINI_MODEL, fast 960px compression and iOS turn-taking constants match spec', () => {
   assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
-  assert.equal(LIVE_FRAME_MAX_WIDTH, 960);
-  assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.8);
+  assert.equal(LIVE_FRAME_MAX_WIDTH, 1024);
+  assert.equal(LIVE_FRAME_JPEG_QUALITY, 0.88);
   assert.equal(CAMERA_TO_MIC_DELAY_MS, 300);
   assert.equal(SPEECH_RESUME_DELAY_MS, 200);
   assert.match(PRO_SCAN_GREETING_IT, /Connesso/);

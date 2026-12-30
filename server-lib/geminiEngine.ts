@@ -246,6 +246,34 @@ export const PRO_SCAN_STEP_SCHEMA = {
       type: 'boolean',
       description: 'true solo quando tutti i parametri essenziali sono stati chiariti.',
     },
+    detected_items: {
+      type: 'array',
+      description: 'Solo gli elementi chiaramente visibili con confidence >= 0.82 e coordinate esatte box_2d [ymin, xmin, ymax, xmax] normalizzate da 0 a 1000.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Identificativo univoco breve.' },
+          label: { type: 'string', description: 'Nome tecnico preciso (es. Lavabo in ceramica con miscelatore).' },
+          category: { type: 'string', description: 'Uno tra: elettrico, idraulico, struttura, sanitario.' },
+          box_2d: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'Coordinate esatte [ymin, xmin, ymax, xmax] normalizzate da 0 a 1000.',
+          },
+          confidence: { type: 'number', description: 'Confidenza reale da 0.0 a 1.0 (restituire SOLO >= 0.82).' },
+          technical_spec: { type: 'string', description: 'Specifica breve per preventivo (es. Attacco standard 1 1/4, interasse 40cm).' },
+        },
+        required: ['id', 'label', 'category', 'box_2d', 'confidence', 'technical_spec'],
+      },
+    },
+    is_mirror_reflection: {
+      type: 'boolean',
+      description: 'true se la scena principale o gli oggetti rilevati sono riflessi in uno specchio o vetrata.',
+    },
+    assistant_feedback: {
+      type: 'string',
+      description: 'Conferma tecnica diretta in italiano di massimo 12 parole.',
+    },
     spatialDetections: {
       type: 'array',
       description: 'Oggetti tecnici e impiantistici rilevati nel fotogramma per ancoraggio 3D (max 5). Ignora riflessi in specchi marcando isMirrorReflection: true.',
@@ -499,6 +527,9 @@ export async function runProScanStepWithGemini(body: Record<string, unknown>) {
       visibilityStatus: 'unclear',
       detectedElement: '',
       spokenReply: '',
+      assistant_feedback: '',
+      is_mirror_reflection: false,
+      detected_items: [],
       followUpQuestions: [],
       readyToQuote: false,
       spatialDetections: [],
@@ -508,31 +539,24 @@ export async function runProScanStepWithGemini(body: Record<string, unknown>) {
 
   const ai = createGeminiClient();
 
+  const precisionVisionRules = `Sei un Direttore Tecnico Edile e Impiantistico senior. Analizza l'immagine con precisione millimetrica. Distingui rigorosamente tra sanitari (Lavabo, WC, Bidet, Piatto doccia, Vasca), corpi scaldanti (Termosifone, Scaldasalviette, Caldaia), impianti elettrici (Scatoletta 503, Scatola derivazione, Quadro elettrico, Punto luce), infissi (Porta, Finestra) e criticità (Umidità, Crepa, Pilastro). NON confondere mai oggetti adiacenti. Restituisci SOLO gli elementi chiaramente visibili con confidence >= 0.82, fornendo per ognuno le coordinate esatte box_2d [ymin, xmin, ymax, xmax] normalizzate da 0 a 1000, category ("elettrico" | "idraulico" | "struttura" | "sanitario"), technical_spec breve per il preventivo, is_mirror_reflection (true se riflesso in specchio/vetrata) e assistant_feedback (conferma tecnica diretta di max 12 parole).`;
+
   const systemInstruction =
     scanMode === 'spatial_probe'
-      ? `Sei il motore di visione spaziale silenziosa di EDILIX. Analizza velocemente il fotogramma della stanza "${currentRoomName}" e restituisci SOLO gli elementi strutturali e impiantistici chiaramente visibili in "spatialDetections" (max 5): scatoletta (prese/interruttori/503), punto_acqua (attacchi/rubinetti/scarichi/miscelatori/sifoni/lavabi), porta, finestra, pilastro, termosifone, quadro_elettrico.
-REGOLE FERREE:
-1. FILTRO ANTI-SPECCHIO: se un elemento è dentro uno specchio o vetrata riflettente, imposta "isMirrorReflection": true così verrà scartato.
-2. Posizione reale: imposta "xPct" (10-90) e "yPct" (15-80) sul centro effettivo dell'oggetto nel fotogramma.
-3. NON inventare oggetti: se la parete è vuota restituisci "spatialDetections": [].
+      ? `${precisionVisionRules}
+AMBIENTE CORRENTE: "${currentRoomName}".
+REGOLE AGGIUNTIVE PER SCANSIONE SILENZIOSA:
+1. NON inventare mai oggetti: se non vedi elementi certi (confidence >= 0.82), restituisci "detected_items": [] e "spatialDetections": [].
+2. NON confondere mai un lavabo/sanitario con un termosifone o scaldasalviette: osserva rubinetteria, bacino, scarico e tubature.
+3. Allinea anche "spatialDetections" con il centro di ciascun elemento reale rilevato.
 4. Lascia sempre "spokenReply": "", "followUpQuestions": [], "addedItems": [].`
-      : `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza in cantiere (normative UNI 9182, UNI EN 12056, CEI 64-8, diametri tubi 32/40/50/110 mm, sezioni cavi 1.5/2.5/4/6 mm², miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle).
+      : `${precisionVisionRules}
 
-REGOLE FERREE:
-1. IDENTIFICAZIONE IMMEDIATA E RISOLUTA (ALTA DEFINIZIONE):
-   - Identifica SUBITO il componente tecnico visibile nell'inquadratura (miscelatori, sifoni, tubi, quadri elettrici, prese, pareti, infissi, crepe, sanitari, piastrelle, raccordi, valvole) anche a 1-2 metri di distanza e con normale luce interna!
-   - Non essere mai esitante e non rifiutare un'immagine normale o leggermente sfocata: dai la tua migliore valutazione tecnica reale e fai subito domande tecniche mirate (diametro, marca, stato, misure).
-2. DICI "illumina meglio" SOLO SE L'INQUADRATURA È COMPLETAMENTE NERA O BUIA:
-   - Restituisci visibilityStatus: "dark" (o "covered") SOLO se l'immagine è completamente nera, buia o coperta da un dito/oggetto.
-   - In TUTTI gli altri casi restituisci visibilityStatus: "clear", compila detectedElement in modo sintetico e preciso (es. "Miscelatore cromato lavabo", "Sifone PVC sottolavello", "Quadro elettrico") e fornisci arBox.
-3. AUDIO NATIVO DELL'ARTIGIANO:
-   - Se è allegato un file audio, ascolta attentamente la voce italiana dell'artigiano e trascrivi fedelmente parola per parola nel campo "transcribedUserText".
-   - Se non c'è audio, lascia "transcribedUserText": "".
-   - Rispondi direttamente a ciò che l'artigiano ha detto a voce integrando quello che vedi nel fotogramma HD.
-4. STILE DA CAPO CANTIERE (MASSIMO 2 FRASI BREVI E AUTOREVOLI):
-   - Rispondi in modo diretto, tecnico e autorevole in italiano, perfetto per la lettura vocale.
-   - Niente elenchi puntati, niente asterischi, niente convenevoli inutili.
-5. VOCI REALI DI PREVENTIVO (${fornitorePreferito}): aggiungi in "addedItems" SOLO prodotti commerciali reali effettivamente concordati o chiaramente necessari, con prezzi netti medi italiani in Euro (IVA esclusa). Se servono ancora misure o conferme, lascia "addedItems": [] e fai 1 domanda tecnica mirata in "followUpQuestions" con opzioni rapide.`;
+REGOLE AGGIUNTIVE DA DIRETTORE TECNICO IN CHIAMATA (${fornitorePreferito}, UNI 9182 / UNI EN 12056 / CEI 64-8):
+1. Dì "illumina meglio" (visibilityStatus: "dark") SOLO se l'immagine è completamente nera, buia o coperta. Negli altri casi usa visibilityStatus: "clear", valorizza detectedElement e popola sempre detected_items con box_2d preciso [ymin, xmin, ymax, xmax].
+2. Se è allegato un audio vocale, trascrivilo fedelmente parola per parola in italiano nel campo "transcribedUserText" e integra la risposta osservando il fotogramma nitido.
+3. Risposta vocale "spokenReply": massimo 2 frasi brevi e autorevoli in italiano (zero elenchi o asterischi).
+4. Voci di preventivo ("addedItems"): inserisci SOLO componenti commerciali reali (${fornitorePreferito}, prezzi netti medi italiani IVA esclusa) effettivamente concordati o chiaramente necessari; se mancano misure usa "followUpQuestions".`;
 
   const promptText =
     scanMode === 'spatial_probe'
@@ -598,7 +622,7 @@ REGOLE FERREE:
       model: activeModel,
       system_instruction: systemInstruction,
       input: inputBlocks,
-      generation_config: { thinking_level: 'minimal' },
+      generation_config: { thinking_level: 'minimal', temperature: 0.1 },
       store: false,
       response_format: {
         type: 'text',
@@ -618,11 +642,26 @@ REGOLE FERREE:
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     if (parsed.visibilityStatus === 'dark' || parsed.visibilityStatus === 'covered') {
       parsed.detectedElement = '';
+      parsed.detected_items = [];
       parsed.addedItems = [];
       delete parsed.arBox;
       parsed.followUpQuestions = [];
       parsed.readyToQuote = false;
       parsed.spokenReply = "L'inquadratura è completamente buia, illumina meglio la zona.";
+      return parsed;
+    }
+
+    // Strict confidence >= 0.82 and anti-mirror filtering on server
+    if (parsed.is_mirror_reflection === true) {
+      parsed.detected_items = [];
+      parsed.spatialDetections = [];
+    } else if (Array.isArray(parsed.detected_items)) {
+      parsed.detected_items = parsed.detected_items.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const rec = item as { confidence?: unknown; box_2d?: unknown };
+        const conf = Number(rec.confidence);
+        return Number.isFinite(conf) && conf >= 0.82 && Array.isArray(rec.box_2d) && rec.box_2d.length === 4;
+      });
     }
     return parsed;
   } catch (error) {

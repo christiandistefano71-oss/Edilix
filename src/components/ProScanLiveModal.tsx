@@ -29,6 +29,7 @@ import type {
   Scan360CapturedFrame,
   ScanInterventionId,
   ScanRoomCapture,
+  ScannedElementRecord,
   SpatialAnchor,
   TechnicalFollowUpQuestion,
   TradeCategory,
@@ -66,10 +67,31 @@ import {
   shortestAngleDelta,
 } from '../utils/scan360';
 import {
+  detectedItemToSpatialAnchorType,
+  formatScannedElementsSummaryForAI,
   formatSpatialMemorySummaryForAI,
   mergeDetectedSpatialAnchor,
+  mergeScannedElements,
+  sanitizeDetectedArItems,
 } from '../utils/spatialEngine';
 import { LaserScanOverlay } from './LaserScanOverlay';
+
+/**
+ * Exact distortion-free sharp frame capture from live <video> for Gemini box_2d vision.
+ * Preserves native sensor aspect ratio up to 1024px wide at JPEG 0.88 quality.
+ */
+function captureCleanFrame(videoElement: HTMLVideoElement | null): string | null {
+  if (!videoElement || videoElement.readyState < 2 || !videoElement.videoWidth) return null;
+  const maxWidth = 1024;
+  const scale = Math.min(1, maxWidth / videoElement.videoWidth);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(videoElement.videoWidth * scale);
+  canvas.height = Math.round(videoElement.videoHeight * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.88).split(',')[1] || null;
+}
 
 interface ProScanLiveModalProps {
   isOpen: boolean;
@@ -174,6 +196,7 @@ export function ProScanLiveModal({
   const [currentHeadingDeg, setCurrentHeadingDeg] = useState<number>(0);
   const [currentPitchDeg, setCurrentPitchDeg] = useState<number>(0);
   const [spatialAnchors, setSpatialAnchors] = useState<SpatialAnchor[]>([]);
+  const [scannedElements, setScannedElements] = useState<Record<string, ScannedElementRecord>>({});
   const [isProbingBackground, setIsProbingBackground] = useState<boolean>(false);
   const [gyroPermissionState, setGyroPermissionState] = useState<
     'idle' | 'granted' | 'denied' | 'unsupported'
@@ -224,6 +247,7 @@ export function ProScanLiveModal({
   const pitchRef = useRef<number>(0);
   const lastMotionTsRef = useRef<number>(0);
   const spatialAnchorsRef = useRef<SpatialAnchor[]>([]);
+  const scannedElementsRef = useRef<Record<string, ScannedElementRecord>>({});
   const probeInFlightRef = useRef<boolean>(false);
   const lastKeyFrameRef = useRef<{ heading: number; ts: number }>({ heading: 0, ts: 0 });
   const roomFramesRef = useRef<Scan360CapturedFrame[]>([]);
@@ -296,6 +320,9 @@ export function ProScanLiveModal({
   useEffect(() => {
     spatialAnchorsRef.current = spatialAnchors;
   }, [spatialAnchors]);
+  useEffect(() => {
+    scannedElementsRef.current = scannedElements;
+  }, [scannedElements]);
 
   // Keep Apple iOS voices list warm (Enhanced / Premium / Alice / Luca load asynchronously on Safari)
   useEffect(() => {
@@ -539,28 +566,36 @@ export function ProScanLiveModal({
     [cameraStatus, staticPhoto],
   );
 
-  // Ultra-fast compact JPEG frame (max 640px, quality 0.70) for silent 2.5s background AI spatial probing
+  // Sharp distortion-free JPEG frame (max 1024px, quality 0.88) for silent 2.5s background Gemini box_2d probing
   const captureCompactProbeFrame = useCallback(async (): Promise<{
     dataUrl: string;
     base64: string;
     isUsable: boolean;
   } | null> => {
     const v = videoRef.current;
-    if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return null;
-    const canvas = hiddenCanvasRef.current || document.createElement('canvas');
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
+    const base64 = captureCleanFrame(v);
+    if (!base64 || !v) return null;
 
-    const { width, height } = computeCompressedDimensions(v.videoWidth, v.videoHeight, 640);
-    canvas.width = width;
-    canvas.height = height;
-    ctx.drawImage(v, 0, 0, width, height);
+    // Quick quality probe on tiny downsampled canvas so completely black frames are skipped
+    const probeCanvas = hiddenCanvasRef.current || document.createElement('canvas');
+    const pCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    if (pCtx) {
+      probeCanvas.width = 64;
+      probeCanvas.height = 48;
+      pCtx.drawImage(v, 0, 0, 64, 48);
+      const report = assessFrameQuality(pCtx.getImageData(0, 0, 64, 48).data, 64, 48);
+      return {
+        dataUrl: `data:image/jpeg;base64,${base64}`,
+        base64,
+        isUsable: report.isUsable,
+      };
+    }
 
-    const imgData = ctx.getImageData(0, 0, width, height);
-    const report = assessFrameQuality(imgData.data, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-    const base64 = stripDataUrlPrefix(dataUrl, 'image/jpeg').base64;
-    return { dataUrl, base64, isUsable: report.isUsable };
+    return {
+      dataUrl: `data:image/jpeg;base64,${base64}`,
+      base64,
+      isUsable: true,
+    };
   }, []);
 
   const sendTurnToDirector = useCallback(
@@ -664,11 +699,48 @@ export function ProScanLiveModal({
         }
 
         const detected = stepRes.detectedElement?.trim() || '';
-        if (detected) {
+        const isMirror = stepRes.is_mirror_reflection === true;
+        const cleanArItems = isMirror ? [] : sanitizeDetectedArItems(stepRes.detected_items);
+
+        if (cleanArItems.length > 0) {
+          const nowTs = Date.now();
+          const mergedMem = mergeScannedElements(
+            scannedElementsRef.current,
+            cleanArItems,
+            currentRoomNameRef.current,
+            false,
+            nowTs,
+          );
+          scannedElementsRef.current = mergedMem;
+          setScannedElements(mergedMem);
+          setDetectedElementName(detected || cleanArItems[0].label);
+
+          // Mirror high-confidence box_2d items into gyro spatial anchors for 2D plan fusion
+          let updatedAnchors = spatialAnchorsRef.current;
+          for (const arItem of cleanArItems) {
+            const [ymin, xmin, ymax, xmax] = arItem.box_2d;
+            updatedAnchors = mergeDetectedSpatialAnchor(
+              updatedAnchors,
+              {
+                type: detectedItemToSpatialAnchorType(arItem.label, arItem.category),
+                label: arItem.label,
+                xPct: (xmin + xmax) / 20,
+                yPct: (ymin + ymax) / 20,
+                isMirrorReflection: false,
+              },
+              currentRoomNameRef.current,
+              headingRef.current,
+              pitchRef.current,
+              nowTs,
+            );
+          }
+          spatialAnchorsRef.current = updatedAnchors;
+          setSpatialAnchors(updatedAnchors);
+        } else if (detected) {
           setDetectedElementName(detected);
         }
 
-        if (Array.isArray(stepRes.spatialDetections) && stepRes.spatialDetections.length > 0) {
+        if (!isMirror && Array.isArray(stepRes.spatialDetections) && stepRes.spatialDetections.length > 0) {
           const nowTs = Date.now();
           let updated = spatialAnchorsRef.current;
           for (const det of stepRes.spatialDetections) {
@@ -685,10 +757,16 @@ export function ProScanLiveModal({
           setSpatialAnchors(updated);
         }
 
+        const hasPrecisionBoxes = cleanArItems.length > 0;
         const hasSpatialBadges =
-          Array.isArray(stepRes.spatialDetections) && stepRes.spatialDetections.length > 0;
+          !isMirror &&
+          Array.isArray(stepRes.spatialDetections) &&
+          stepRes.spatialDetections.length > 0;
 
-        if (stepRes.arBox) {
+        if (hasPrecisionBoxes) {
+          setPendingTapMarker(null);
+          setArBoxes([]);
+        } else if (stepRes.arBox) {
           const aiBox: ArHighlightBox = {
             ...stepRes.arBox,
             label: stepRes.arBox.label?.trim() || (detected ? `Rilevato: ${detected}` : 'Elemento rilevato'),
@@ -727,7 +805,8 @@ export function ProScanLiveModal({
           }
         }
 
-        const replyText = (stepRes.spokenReply || '').trim();
+        const feedbackText = (stepRes.assistant_feedback || '').trim();
+        const replyText = (stepRes.spokenReply || feedbackText).trim();
         if (replyText) {
           setLastAiReply(replyText);
           setTranscriptHistory((prev) => [...prev, `Capo Cantiere: ${replyText}`]);
@@ -735,7 +814,9 @@ export function ProScanLiveModal({
 
         isProcessingRef.current = false;
         setIsProcessing(false);
-        speakItalian(replyText);
+        if ((stepRes.spokenReply || '').trim()) {
+          speakItalian(replyText);
+        }
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
         const msg = err instanceof Error ? err.message : 'Errore di comunicazione con Gemini.';
@@ -937,6 +1018,8 @@ export function ProScanLiveModal({
     pitchRef.current = 0;
     setSpatialAnchors([]);
     spatialAnchorsRef.current = [];
+    setScannedElements({});
+    scannedElementsRef.current = {};
     setIsProbingBackground(false);
     probeInFlightRef.current = false;
     lastKeyFrameRef.current = { heading: 0, ts: 0 };
@@ -1188,10 +1271,22 @@ export function ProScanLiveModal({
               .join(', ')}. Filtro anti-specchio e fusione duplicati attivi.`
           : '';
 
+      const scannedSummary = formatScannedElementsSummaryForAI(scannedElementsRef.current);
       const anchorsSummary = formatSpatialMemorySummaryForAI(spatialAnchorsRef.current);
-      const spatialMemoryNote = anchorsSummary
-        ? `Ancore spaziali 3D rilevate in diretta: ${anchorsSummary}.`
-        : '';
+      const spatialMemoryNote = [
+        scannedSummary ? `Elementi AR univoci verificati (box_2d, anti-duplicazione): ${scannedSummary}.` : '',
+        anchorsSummary ? `Ancore spaziali 3D: ${anchorsSummary}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const uniqueArTags = Array.from(
+        new Set([
+          ...Object.values(scannedElementsRef.current).map((e) => e.label),
+          ...arBoxes.map((b) => b.label),
+          ...spatialAnchorsRef.current.map((a) => a.label),
+        ]),
+      );
 
       await onCompleteCall({
         titolo:
@@ -1206,10 +1301,7 @@ export function ProScanLiveModal({
         transcriptSummary: [transcriptHistory.join('\n'), sectorsNote, spatialMemoryNote]
           .filter(Boolean)
           .join('\n'),
-        arTags: [
-          ...arBoxes.map((b) => b.label),
-          ...spatialAnchorsRef.current.map((a) => a.label),
-        ],
+        arTags: uniqueArTags,
         tipoIntervento: selectedIntervention,
         isScan360: true,
       });
@@ -1408,7 +1500,9 @@ export function ProScanLiveModal({
           transcript: '',
           currentRoomName: currentRoomNameRef.current,
           currentHeadingDeg: Math.round(headingRef.current),
-          knownObjectsSummary: formatSpatialMemorySummaryForAI(spatialAnchorsRef.current),
+          knownObjectsSummary:
+            formatScannedElementsSummaryForAI(scannedElementsRef.current) ||
+            formatSpatialMemorySummaryForAI(spatialAnchorsRef.current),
           categoria: activePreset.categoria || categoria,
           fornitorePreferito: preferredSupplier,
           tariffaOraria: hourlyRate,
@@ -1417,9 +1511,51 @@ export function ProScanLiveModal({
           imageMimeType: 'image/jpeg',
         });
 
-        if (
-          isOpenRef.current &&
-          phaseRef.current === 'call' &&
+        if (!isOpenRef.current || phaseRef.current !== 'call') return;
+
+        const isMirror = res.is_mirror_reflection === true;
+        const cleanArItems = isMirror ? [] : sanitizeDetectedArItems(res.detected_items);
+
+        if (cleanArItems.length > 0) {
+          const nowTs = Date.now();
+          const mergedMem = mergeScannedElements(
+            scannedElementsRef.current,
+            cleanArItems,
+            currentRoomNameRef.current,
+            false,
+            nowTs,
+          );
+          scannedElementsRef.current = mergedMem;
+          setScannedElements(mergedMem);
+          setDetectedElementName(cleanArItems[0].label);
+
+          const feedback = (res.assistant_feedback || '').trim();
+          if (feedback && !isProcessingRef.current) {
+            setLastAiReply(feedback);
+          }
+
+          let updatedAnchors = spatialAnchorsRef.current;
+          for (const arItem of cleanArItems) {
+            const [ymin, xmin, ymax, xmax] = arItem.box_2d;
+            updatedAnchors = mergeDetectedSpatialAnchor(
+              updatedAnchors,
+              {
+                type: detectedItemToSpatialAnchorType(arItem.label, arItem.category),
+                label: arItem.label,
+                xPct: (xmin + xmax) / 20,
+                yPct: (ymin + ymax) / 20,
+                isMirrorReflection: false,
+              },
+              currentRoomNameRef.current,
+              headingRef.current,
+              pitchRef.current,
+              nowTs,
+            );
+          }
+          spatialAnchorsRef.current = updatedAnchors;
+          setSpatialAnchors(updatedAnchors);
+        } else if (
+          !isMirror &&
           Array.isArray(res.spatialDetections) &&
           res.spatialDetections.length > 0
         ) {
@@ -1739,6 +1875,7 @@ export function ProScanLiveModal({
                   currentRoomName={currentRoomName}
                   totalRoomsCount={completedRooms.length + 1}
                   spatialAnchors={spatialAnchors}
+                  scannedElements={scannedElements}
                   currentHeadingDeg={currentHeadingDeg}
                   currentPitchDeg={currentPitchDeg}
                   isProbingBackground={isProbingBackground}
@@ -2042,7 +2179,11 @@ export function ProScanLiveModal({
                   ))}
                   <span className="inline-flex shrink-0 items-center rounded-md border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300 whitespace-nowrap">
                     ● {currentRoomName}
-                    {spatialAnchors.length > 0 ? ` · ${spatialAnchors.length} ancore` : ''}
+                    {Object.keys(scannedElements).length > 0
+                      ? ` · ${Object.keys(scannedElements).length} rilevati`
+                      : spatialAnchors.length > 0
+                        ? ` · ${spatialAnchors.length} ancore`
+                        : ''}
                   </span>
                 </div>
 

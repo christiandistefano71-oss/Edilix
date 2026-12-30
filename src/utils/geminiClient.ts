@@ -152,6 +152,23 @@ const PRO_SCAN_SCHEMA = {
       },
     },
     readyToQuote: { type: 'BOOLEAN' },
+    detected_items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          id: { type: 'STRING' },
+          label: { type: 'STRING' },
+          category: { type: 'STRING' },
+          box_2d: { type: 'ARRAY', items: { type: 'NUMBER' } },
+          confidence: { type: 'NUMBER' },
+          technical_spec: { type: 'STRING' },
+        },
+        required: ['id', 'label', 'category', 'box_2d', 'confidence', 'technical_spec'],
+      },
+    },
+    is_mirror_reflection: { type: 'BOOLEAN' },
+    assistant_feedback: { type: 'STRING' },
     spatialDetections: {
       type: 'ARRAY',
       items: {
@@ -254,7 +271,7 @@ async function callDirectGeminiRest(
         generationConfig: {
           responseMimeType: 'application/json',
           responseSchema,
-          temperature: 0.2,
+          temperature: 0.1,
           thinkingConfig: { thinkingBudget: 0 },
         },
       }),
@@ -465,10 +482,12 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
             .join('\n');
     parts.push({ text: promptText });
 
+    const precisionSysPrompt = `Sei un Direttore Tecnico Edile e Impiantistico senior. Analizza l'immagine con precisione millimetrica. Distingui rigorosamente tra sanitari (Lavabo, WC, Bidet, Piatto doccia, Vasca), corpi scaldanti (Termosifone, Scaldasalviette, Caldaia), impianti elettrici (Scatoletta 503, Scatola derivazione, Quadro elettrico, Punto luce), infissi (Porta, Finestra) e criticità (Umidità, Crepa, Pilastro). NON confondere mai oggetti adiacenti. Restituisci SOLO gli elementi chiaramente visibili con confidence >= 0.82, fornendo per ognuno le coordinate esatte box_2d [ymin, xmin, ymax, xmax] normalizzate da 0 a 1000, category ("elettrico" | "idraulico" | "struttura" | "sanitario"), technical_spec breve per il preventivo, is_mirror_reflection e assistant_feedback (max 12 parole).`;
+
     const sysPrompt =
       payload.mode === 'spatial_probe'
-        ? `Sei il motore di visione spaziale silenziosa di EDILIX per la stanza "${payload.currentRoomName || 'Stanza'}". Restituisci SOLO oggetti tecnici reali in spatialDetections (max 5), marca isMirrorReflection: true se riflessi in specchi, lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
-        : buildTechnicalDirectorSystemPrompt(fornitore, 'pro_scan');
+        ? `${precisionSysPrompt}\nAmbiente: "${payload.currentRoomName || 'Stanza'}". NON inventare oggetti. Lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
+        : `${precisionSysPrompt}\n\n${buildTechnicalDirectorSystemPrompt(fornitore, 'pro_scan')}`;
 
     const parsed = (await callDirectGeminiRest(
       directKey,
@@ -481,11 +500,29 @@ export async function runProScanStep(payload: ProScanStepRequest): Promise<ProSc
       return {
         visibilityStatus: parsed.visibilityStatus,
         detectedElement: '',
+        detected_items: [],
         spokenReply: "L'inquadratura è completamente buia, illumina meglio la zona.",
         followUpQuestions: [],
         readyToQuote: false,
         addedItems: [],
       };
+    }
+    if (parsed.is_mirror_reflection === true) {
+      return {
+        ...parsed,
+        detected_items: [],
+        spatialDetections: [],
+      };
+    }
+    if (Array.isArray(parsed.detected_items)) {
+      parsed.detected_items = parsed.detected_items.filter(
+        (item) =>
+          item &&
+          Number.isFinite(Number(item.confidence)) &&
+          Number(item.confidence) >= 0.82 &&
+          Array.isArray(item.box_2d) &&
+          item.box_2d.length === 4,
+      );
     }
     return parsed;
   }

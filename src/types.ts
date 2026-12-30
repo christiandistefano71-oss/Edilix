@@ -283,6 +283,35 @@ export interface SpatialAnchor {
   hits: number;
 }
 
+export type ArItemCategory = 'elettrico' | 'idraulico' | 'struttura' | 'sanitario';
+
+/** Normalized Gemini bounding box [ymin, xmin, ymax, xmax] in range 0..1000 */
+export type Box2D = [number, number, number, number];
+
+export interface DetectedArItem {
+  id: string;
+  label: string;
+  category: ArItemCategory;
+  box_2d: Box2D;
+  confidence: number;
+  technical_spec: string;
+}
+
+export interface ScannedElementRecord {
+  key: string; // `${normalizedRoom}::${normalizedLabel}`
+  id: string;
+  roomName: string;
+  label: string;
+  category: ArItemCategory;
+  box_2d: Box2D;
+  confidence: number;
+  technical_spec: string;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  hits: number;
+  isCritical?: boolean;
+}
+
 export interface ProScanStepRequest {
   transcript: string;
   audioBase64?: string;
@@ -310,6 +339,9 @@ export interface ProScanStepResponse {
   detectedElement?: string;
   transcribedUserText?: string;
   spokenReply: string;
+  assistant_feedback?: string;
+  is_mirror_reflection?: boolean;
+  detected_items?: DetectedArItem[];
   arBox?: ArHighlightBox;
   followUpQuestions?: TechnicalFollowUpQuestion[];
   readyToQuote?: boolean;

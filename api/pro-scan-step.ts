@@ -73,6 +73,23 @@ const SCHEMA = {
       },
     },
     readyToQuote: { type: 'boolean' },
+    detected_items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          category: { type: 'string' },
+          box_2d: { type: 'array', items: { type: 'number' } },
+          confidence: { type: 'number' },
+          technical_spec: { type: 'string' },
+        },
+        required: ['id', 'label', 'category', 'box_2d', 'confidence', 'technical_spec'],
+      },
+    },
+    is_mirror_reflection: { type: 'boolean' },
+    assistant_feedback: { type: 'string' },
     spatialDetections: {
       type: 'array',
       items: {
@@ -170,17 +187,19 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return;
     }
 
+    const precisionPrompt = `Sei un Direttore Tecnico Edile e Impiantistico senior. Analizza l'immagine con precisione millimetrica. Distingui rigorosamente tra sanitari (Lavabo, WC, Bidet, Piatto doccia, Vasca), corpi scaldanti (Termosifone, Scaldasalviette, Caldaia), impianti elettrici (Scatoletta 503, Scatola derivazione, Quadro elettrico, Punto luce), infissi (Porta, Finestra) e criticità (Umidità, Crepa, Pilastro). NON confondere mai oggetti adiacenti. Restituisci SOLO gli elementi chiaramente visibili con confidence >= 0.82, fornendo per ognuno le coordinate esatte box_2d [ymin, xmin, ymax, xmax] normalizzate da 0 a 1000, category ("elettrico" | "idraulico" | "struttura" | "sanitario"), technical_spec breve per il preventivo, is_mirror_reflection e assistant_feedback (max 12 parole).`;
+
     const systemInstruction =
       scanMode === 'spatial_probe'
-        ? `Sei il motore di visione spaziale silenziosa di EDILIX per la stanza "${currentRoomName}". Restituisci SOLO oggetti tecnici/impiantistici realmente visibili in "spatialDetections" (max 5): scatoletta, punto_acqua, porta, finestra, pilastro, termosifone, quadro_elettrico. Marca isMirrorReflection: true se riflessi in specchi. Lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
-        : `Sei il Direttore Tecnico Edile e Impiantistico di EDILIX: un tecnico esperto e risoluto con 30 anni di esperienza (UNI/CEI 64-8, tubi 32/40/50/110 mm, miscelatori, sifoni, quadri elettrici, prese, pareti, infissi, crepe).
+        ? `${precisionPrompt}
+Ambiente: "${currentRoomName}". NON inventare oggetti. Lascia spokenReply: "", followUpQuestions: [], addedItems: [].`
+        : `${precisionPrompt}
 
-REGOLE FERREE:
-1. IDENTIFICA SUBITO I COMPONENTI (anche a 1-2 m di distanza e con normale luce interna): usa "visibilityStatus": "clear" in ogni caso in cui si distinguono oggetti, pareti, rubinetti, sifoni, quadri, prese, infissi o crepe.
-2. Dì "illumina meglio" ("visibilityStatus": "dark") SOLO SE il fotogramma è completamente nero, buio pesto o coperto. Negli altri casi identifica subito l'oggetto e proponi domande tecniche mirate!
-3. Se è allegato un audio vocale, ascoltalo in italiano, trascrivilo fedelmente in "transcribedUserText" e rispondi direttamente alla richiesta.
-4. Massimo 2 frasi brevi, dirette e autorevoli in italiano (ideale per speechSynthesis). Zero elenchi o asterischi.
-5. Aggiungi in "addedItems" SOLO prodotti reali (${fornitore}, prezzi netti medi italiani IVA esclusa) appena concordati o chiaramente necessari.`;
+REGOLE IN CHIAMATA (${fornitore}):
+1. Usa "visibilityStatus": "dark" SOLO se il fotogramma è completamente nero/buio.
+2. Se allegato un audio vocale, trascrivilo in "transcribedUserText".
+3. "spokenReply": max 2 frasi autorevoli in italiano.
+4. "addedItems": solo prodotti reali (${fornitore}, prezzi netti IVA esclusa).`;
 
     const input: Array<
       | { type: 'image'; mime_type: string; data: string }
@@ -230,7 +249,7 @@ REGOLE FERREE:
       model,
       system_instruction: systemInstruction,
       input,
-      generation_config: { thinking_level: 'minimal' },
+      generation_config: { thinking_level: 'minimal', temperature: 0.1 },
       store: false,
       response_format: {
         type: 'text',
@@ -248,11 +267,22 @@ REGOLE FERREE:
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     if (parsed.visibilityStatus === 'dark' || parsed.visibilityStatus === 'covered') {
       parsed.detectedElement = '';
+      parsed.detected_items = [];
       parsed.addedItems = [];
       delete parsed.arBox;
       parsed.followUpQuestions = [];
       parsed.readyToQuote = false;
       parsed.spokenReply = "L'inquadratura è completamente buia, illumina meglio la zona.";
+    } else if (parsed.is_mirror_reflection === true) {
+      parsed.detected_items = [];
+      parsed.spatialDetections = [];
+    } else if (Array.isArray(parsed.detected_items)) {
+      parsed.detected_items = parsed.detected_items.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const rec = item as { confidence?: unknown; box_2d?: unknown };
+        const conf = Number(rec.confidence);
+        return Number.isFinite(conf) && conf >= 0.82 && Array.isArray(rec.box_2d) && rec.box_2d.length === 4;
+      });
     }
 
     res.status(200).json(parsed);

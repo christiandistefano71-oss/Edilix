@@ -1,4 +1,8 @@
 import type {
+  ArItemCategory,
+  Box2D,
+  DetectedArItem,
+  ScannedElementRecord,
   SpatialAnchor,
   SpatialAnchorType,
   SpatialDetectedObject,
@@ -424,3 +428,378 @@ export function formatSpatialMemorySummaryForAI(anchors: SpatialAnchor[]): strin
     )
     .join('; ');
 }
+
+export const AR_MIN_CONFIDENCE = 0.82;
+
+export interface MappedScreenBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+}
+
+/**
+ * Pure exact mathematical conversion from Gemini normalized box_2d [ymin, xmin, ymax, xmax]
+ * (range 0..1000) into pixel coordinates over an object-cover or object-contain media viewport.
+ */
+export function mapBoxToScreenFromDims(
+  box2d: Box2D,
+  vW: number,
+  vH: number,
+  cW: number,
+  cH: number,
+  fitMode: 'cover' | 'contain' = 'cover',
+): MappedScreenBox {
+  const [rawYMin, rawXMin, rawYMax, rawXMax] = box2d;
+  const ymin = Math.max(0, Math.min(1000, Math.min(rawYMin, rawYMax)));
+  const xmin = Math.max(0, Math.min(1000, Math.min(rawXMin, rawXMax)));
+  const ymax = Math.max(0, Math.min(1000, Math.max(rawYMin, rawYMax)));
+  const xmax = Math.max(0, Math.min(1000, Math.max(rawXMin, rawXMax)));
+
+  if (!vW || !vH || !cW || !cH) {
+    return { x: 0, y: 0, width: 0, height: 0, centerX: 0, centerY: 0 };
+  }
+
+  const videoRatio = vW / vH;
+  const containerRatio = cW / cH;
+
+  let renderW: number;
+  let renderH: number;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  const fillWidth =
+    fitMode === 'cover' ? containerRatio > videoRatio : containerRatio < videoRatio;
+
+  if (fillWidth) {
+    renderW = cW;
+    renderH = cW / videoRatio;
+    offsetY = (cH - renderH) / 2;
+  } else {
+    renderH = cH;
+    renderW = cH * videoRatio;
+    offsetX = (cW - renderW) / 2;
+  }
+
+  const x = offsetX + (xmin / 1000) * renderW;
+  const y = offsetY + (ymin / 1000) * renderH;
+  const width = ((xmax - xmin) / 1000) * renderW;
+  const height = ((ymax - ymin) / 1000) * renderH;
+
+  return {
+    x,
+    y,
+    width,
+    height,
+    centerX: x + width / 2,
+    centerY: y + height / 2,
+  };
+}
+
+/**
+ * Exact DOM wrapper mapping Gemini box_2d [ymin, xmin, ymax, xmax] onto an iPhone Safari
+ * full-screen object-cover <video> element (or object-contain fallback <img>).
+ */
+export function mapBoxToScreen(
+  box2d: Box2D,
+  videoEl: { videoWidth: number; videoHeight: number },
+  containerEl: { clientWidth: number; clientHeight: number },
+  fitMode: 'cover' | 'contain' = 'cover',
+): MappedScreenBox {
+  return mapBoxToScreenFromDims(
+    box2d,
+    videoEl.videoWidth,
+    videoEl.videoHeight,
+    containerEl.clientWidth,
+    containerEl.clientHeight,
+    fitMode,
+  );
+}
+
+export function normalizeBox2D(raw: unknown): Box2D | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const nums = raw.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+
+  const ymin = Math.max(0, Math.min(1000, Math.min(nums[0], nums[2])));
+  const xmin = Math.max(0, Math.min(1000, Math.min(nums[1], nums[3])));
+  const ymax = Math.max(0, Math.min(1000, Math.max(nums[0], nums[2])));
+  const xmax = Math.max(0, Math.min(1000, Math.max(nums[1], nums[3])));
+
+  // Reject degenerate zero-area boxes
+  if (ymax - ymin < 12 || xmax - xmin < 12) return null;
+  return [Math.round(ymin), Math.round(xmin), Math.round(ymax), Math.round(xmax)];
+}
+
+export function isCriticalDefectLabel(label: string): boolean {
+  const lower = (label || '').toLowerCase();
+  return (
+    lower.includes('umidit') ||
+    lower.includes('crepa') ||
+    lower.includes('infiltraz') ||
+    lower.includes('muffa') ||
+    lower.includes('perdit') ||
+    lower.includes('lesion') ||
+    lower.includes('distacc') ||
+    lower.includes('ruggi') ||
+    lower.includes('bruciat') ||
+    lower.includes('corto') ||
+    lower.includes('critic')
+  );
+}
+
+export function normalizeArCategory(raw: string, label = ''): ArItemCategory {
+  const lower = (raw || '').trim().toLowerCase();
+  if (lower === 'elettrico' || lower === 'idraulico' || lower === 'struttura' || lower === 'sanitario') {
+    return lower;
+  }
+  const l = (label || '').toLowerCase();
+  if (
+    l.includes('scatol') ||
+    l.includes('503') ||
+    l.includes('quadro') ||
+    l.includes('presa') ||
+    l.includes('interruttor') ||
+    l.includes('punto luce') ||
+    l.includes('derivaz')
+  ) {
+    return 'elettrico';
+  }
+  if (
+    l.includes('lavab') ||
+    l.includes('wc') ||
+    l.includes('water') ||
+    l.includes('bidet') ||
+    l.includes('docci') ||
+    l.includes('vasc') ||
+    l.includes('sanitar')
+  ) {
+    return 'sanitario';
+  }
+  if (
+    l.includes('termosif') ||
+    l.includes('scaldasalviet') ||
+    l.includes('radiator') ||
+    l.includes('caldai') ||
+    l.includes('tubo') ||
+    l.includes('scaric') ||
+    l.includes('sifon') ||
+    l.includes('miscelat') ||
+    l.includes('acqua') ||
+    l.includes('idraul')
+  ) {
+    return 'idraulico';
+  }
+  return 'struttura';
+}
+
+export interface ArCategoryPalette {
+  strokeHex: string;
+  glowRgba: string;
+  fillRgba: string;
+  badgeBorderClass: string;
+  badgeTextClass: string;
+  accentDotClass: string;
+  kindLabel: string;
+}
+
+export function resolveArCategoryPalette(
+  category: ArItemCategory,
+  label = '',
+): ArCategoryPalette {
+  if (isCriticalDefectLabel(label)) {
+    return {
+      strokeHex: '#ef4444',
+      glowRgba: 'rgba(239, 68, 68, 0.38)',
+      fillRgba: 'rgba(239, 68, 68, 0.10)',
+      badgeBorderClass: 'border-red-400/90',
+      badgeTextClass: 'text-red-200',
+      accentDotClass: 'bg-red-400',
+      kindLabel: 'Criticità',
+    };
+  }
+  if (category === 'elettrico') {
+    return {
+      strokeHex: '#f59e0b',
+      glowRgba: 'rgba(245, 158, 11, 0.35)',
+      fillRgba: 'rgba(245, 158, 11, 0.08)',
+      badgeBorderClass: 'border-amber-400/90',
+      badgeTextClass: 'text-amber-200',
+      accentDotClass: 'bg-amber-400',
+      kindLabel: 'Elettrico',
+    };
+  }
+  if (category === 'idraulico' || category === 'sanitario') {
+    return {
+      strokeHex: '#38bdf8',
+      glowRgba: 'rgba(56, 189, 248, 0.35)',
+      fillRgba: 'rgba(56, 189, 248, 0.08)',
+      badgeBorderClass: 'border-sky-400/90',
+      badgeTextClass: 'text-sky-200',
+      accentDotClass: 'bg-sky-400',
+      kindLabel: category === 'sanitario' ? 'Sanitario' : 'Idraulico',
+    };
+  }
+  return {
+    strokeHex: '#34d399',
+    glowRgba: 'rgba(52, 211, 153, 0.32)',
+    fillRgba: 'rgba(52, 211, 153, 0.07)',
+    badgeBorderClass: 'border-emerald-400/85',
+    badgeTextClass: 'text-emerald-200',
+    accentDotClass: 'bg-emerald-400',
+    kindLabel: 'Struttura',
+  };
+}
+
+export function buildScannedElementKey(roomName: string, label: string): string {
+  const normRoom = (roomName || 'stanza').trim().toLowerCase().replace(/\s+/g, ' ');
+  const normLabel = (label || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${normRoom}::${normLabel}`;
+}
+
+export function sanitizeDetectedArItems(
+  rawItems: unknown,
+  minConfidence = AR_MIN_CONFIDENCE,
+): DetectedArItem[] {
+  if (!Array.isArray(rawItems)) return [];
+  const valid: DetectedArItem[] = [];
+  rawItems.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const item = raw as Record<string, unknown>;
+    const label = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!label) return;
+    const conf = Number(item.confidence);
+    if (!Number.isFinite(conf) || conf < minConfidence) return;
+    const box = normalizeBox2D(item.box_2d);
+    if (!box) return;
+    const category = normalizeArCategory(
+      typeof item.category === 'string' ? item.category : '',
+      label,
+    );
+    const id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `det-${idx}-${label.slice(0, 12).toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
+    const technical_spec =
+      typeof item.technical_spec === 'string' ? item.technical_spec.trim() : '';
+    valid.push({
+      id,
+      label,
+      category,
+      box_2d: box,
+      confidence: Math.round(conf * 100) / 100,
+      technical_spec,
+    });
+  });
+  return valid;
+}
+
+/**
+ * Spatial Memory Anti-Duplication:
+ * Indexes scanned elements by `${stanzaCorrente}::${label}`.
+ * - Drops everything when `isMirrorReflection === true`.
+ * - Enforces `confidence >= 0.82` and valid `box_2d`.
+ * - Updates live screen coordinates, confidence, and `hits` in place without creating duplicates.
+ */
+export function mergeScannedElements(
+  existing: Record<string, ScannedElementRecord>,
+  incoming: unknown,
+  roomName: string,
+  isMirrorReflection = false,
+  nowMs = Date.now(),
+  minConfidence = AR_MIN_CONFIDENCE,
+): Record<string, ScannedElementRecord> {
+  if (isMirrorReflection) return existing;
+  const cleanItems = sanitizeDetectedArItems(incoming, minConfidence);
+  if (cleanItems.length === 0) return existing;
+
+  const next: Record<string, ScannedElementRecord> = { ...existing };
+  for (const item of cleanItems) {
+    const key = buildScannedElementKey(roomName, item.label);
+    const prev = next[key];
+    const isCritical = isCriticalDefectLabel(item.label);
+    if (prev) {
+      next[key] = {
+        ...prev,
+        box_2d: item.box_2d,
+        confidence: Math.max(prev.confidence, item.confidence),
+        technical_spec: item.technical_spec || prev.technical_spec,
+        lastSeenAt: nowMs,
+        hits: prev.hits + 1,
+        isCritical: prev.isCritical || isCritical,
+      };
+    } else {
+      next[key] = {
+        key,
+        id: item.id,
+        roomName: (roomName || 'Stanza').trim(),
+        label: item.label,
+        category: item.category,
+        box_2d: item.box_2d,
+        confidence: item.confidence,
+        technical_spec: item.technical_spec,
+        firstSeenAt: nowMs,
+        lastSeenAt: nowMs,
+        hits: 1,
+        isCritical,
+      };
+    }
+  }
+  return next;
+}
+
+export function formatScannedElementsSummaryForAI(
+  elements: Record<string, ScannedElementRecord>,
+): string {
+  const list = Object.values(elements);
+  if (list.length === 0) return '';
+  return list
+    .map(
+      (e) =>
+        `[${e.roomName}] ${e.category}: "${e.label}"${e.technical_spec ? ` (${e.technical_spec})` : ''} [visto ${e.hits}x]`,
+    )
+    .join('; ');
+}
+
+export function formatScannedElementsPillText(
+  elements: Record<string, ScannedElementRecord>,
+): string {
+  const list = Object.values(elements);
+  if (list.length === 0) return '';
+  let elettrici = 0;
+  let idraulici = 0;
+  let critici = 0;
+  let struttura = 0;
+  for (const e of list) {
+    if (e.isCritical || isCriticalDefectLabel(e.label)) critici++;
+    else if (e.category === 'elettrico') elettrici++;
+    else if (e.category === 'idraulico' || e.category === 'sanitario') idraulici++;
+    else struttura++;
+  }
+  const parts: string[] = [];
+  if (elettrici > 0) parts.push(`⚡ ${elettrici}`);
+  if (idraulici > 0) parts.push(`💧 ${idraulici}`);
+  if (critici > 0) parts.push(`⚠️ ${critici}`);
+  if (struttura > 0) parts.push(`🧱 ${struttura}`);
+  return parts.join(' • ');
+}
+
+export function detectedItemToSpatialAnchorType(
+  label: string,
+  category: ArItemCategory,
+): SpatialAnchorType {
+  const lower = (label || '').toLowerCase();
+  if (lower.includes('quadro')) return 'quadro_elettrico';
+  if (category === 'elettrico') return 'scatoletta';
+  if (lower.includes('scaldasalviet') || lower.includes('termosif') || lower.includes('caldai') || lower.includes('radiator')) {
+    return 'termosifone';
+  }
+  if (category === 'sanitario' || category === 'idraulico') return 'punto_acqua';
+  if (lower.includes('porta')) return 'porta';
+  if (lower.includes('finestr')) return 'finestra';
+  if (lower.includes('pilastr') || lower.includes('colonn')) return 'pilastro';
+  return normalizeSpatialAnchorType(label);
+}
+
