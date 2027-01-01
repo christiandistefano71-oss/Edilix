@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -7,7 +8,9 @@ import {
   runAnalyzeWithGemini,
   runProScanStepWithGemini,
 } from './server-lib/geminiEngine.ts';
+import { attachLiveWebSocketBridge } from './server-lib/liveBridge.ts';
 import { GEMINI_MODEL, resolveServerGeminiApiKey } from './src/utils/geminiPayload.ts';
+import { GEMINI_LIVE_MODEL } from './src/utils/liveEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +26,7 @@ async function startServer() {
     res.json({
       ok: true,
       model: GEMINI_MODEL,
+      liveModel: (process.env.GEMINI_LIVE_MODEL || '').trim() || GEMINI_LIVE_MODEL,
       apiKeyConfigured: Boolean(resolveServerGeminiApiKey(process.env)),
     });
   });
@@ -72,8 +76,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`EDILIX server attivo su http://localhost:${PORT} (model: ${GEMINI_MODEL})`);
+  const httpServer = http.createServer(app);
+  attachLiveWebSocketBridge(httpServer);
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `EDILIX server attivo su http://localhost:${PORT} (model: ${GEMINI_MODEL}, live: ${GEMINI_LIVE_MODEL})`,
+    );
   });
 }
 
