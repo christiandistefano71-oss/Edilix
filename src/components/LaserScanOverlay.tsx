@@ -24,6 +24,7 @@ interface LaserScanOverlayProps {
   currentPitchDeg: number;
   isProbingBackground: boolean;
   gyroPermissionState: 'idle' | 'granted' | 'denied' | 'unsupported';
+  focusState?: 'sharp' | 'focusing' | 'idle';
 }
 
 const SAMPLE_WIDTH = 96;
@@ -41,6 +42,7 @@ export function LaserScanOverlay({
   currentPitchDeg,
   isProbingBackground,
   gyroPermissionState,
+  focusState = 'idle',
 }: LaserScanOverlayProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -568,35 +570,51 @@ export function LaserScanOverlay({
         </div>
       )}
 
-      {/* Non-overlapping top status row: Room chip (left) + Silent Spatial Memory Pill (right) */}
+      {/* Non-overlapping top status row: Room chip (left) + Fuoco Nitido / Memory Pill (right) */}
       <div
         data-hud-overlay="true"
-        className="pointer-events-none absolute inset-x-3 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.25rem))] z-20 flex items-center justify-between gap-2"
+        className="pointer-events-none absolute inset-x-3 top-[max(3.6rem,calc(env(safe-area-inset-top)+3.25rem))] z-20 flex flex-wrap items-center justify-between gap-1.5"
       >
-        <div
-          data-testid="spatial-room-chip"
-          title={gyroPermissionState === 'denied' ? 'Bussola non attiva' : undefined}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/80 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-100 backdrop-blur-xl whitespace-nowrap"
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              isProbingBackground ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
-            }`}
-            aria-hidden="true"
-          />
-          <span>{currentRoomName}</span>
-          {totalRoomsCount > 1 && (
-            <span className="text-zinc-400">· {totalRoomsCount}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <div
+            data-testid="spatial-room-chip"
+            title={gyroPermissionState === 'denied' ? 'Bussola non attiva' : undefined}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/80 px-2.5 py-1 text-[10.5px] font-semibold text-zinc-100 backdrop-blur-xl whitespace-nowrap"
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isProbingBackground ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>{currentRoomName}</span>
+            {totalRoomsCount > 1 && (
+              <span className="text-zinc-400">· {totalRoomsCount}</span>
+            )}
+          </div>
+
+          {focusState !== 'idle' && (
+            <div
+              data-testid="focus-sharp-indicator"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-semibold backdrop-blur-xl whitespace-nowrap transition-colors duration-200 ${
+                focusState === 'sharp'
+                  ? 'border-emerald-400/50 bg-zinc-950/85 text-emerald-300'
+                  : 'border-amber-400/45 bg-zinc-950/85 text-amber-200'
+              }`}
+            >
+              <span aria-hidden="true">{focusState === 'sharp' ? '🎯' : '◎'}</span>
+              <span>{focusState === 'sharp' ? 'Fuoco Nitido' : 'Messa a fuoco...'}</span>
+            </div>
           )}
         </div>
 
         {(memoryPillText || isProbingBackground) && (
           <div
             data-testid="spatial-memory-pill"
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-zinc-950/82 px-2.5 py-1.5 text-[10.5px] font-semibold text-emerald-200 backdrop-blur-xl"
+            className="inline-flex min-w-0 max-w-[160px] items-center gap-1 rounded-full border border-emerald-500/35 bg-zinc-950/82 px-2 py-1 text-[10px] font-semibold text-emerald-200 backdrop-blur-xl"
           >
             <Radio
-              className={`h-3 w-3 shrink-0 ${
+              className={`h-2.5 w-2.5 shrink-0 ${
                 isProbingBackground ? 'animate-pulse text-emerald-400' : 'text-amber-400'
               }`}
               aria-hidden="true"

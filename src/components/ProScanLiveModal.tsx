@@ -37,8 +37,11 @@ import type {
 import { formatEuro } from '../utils/quoteMath';
 import { preparePhotoFromFile } from '../utils/imagePrep';
 import {
+  CENTER_LAPLACIAN_GRID_SIZE,
   LOW_VISIBILITY_MESSAGE,
+  SHARPNESS_RETRY_MS,
   assessFrameQuality,
+  isFrameSharp,
   isRunningInIframe,
 } from '../utils/visionQuality';
 import { QUICK_REPLY_PILLS } from '../utils/speechLogic';
@@ -58,8 +61,6 @@ import {
   stripDataUrlPrefix,
 } from '../utils/geminiPayload';
 import { runProScanStep } from '../utils/geminiClient';
-import { GeminiLiveSessionClient } from '../utils/geminiLiveClient';
-import type { LiveToolQuoteItem, SharpnessIssue } from '../utils/liveEngine';
 import { SCAN_INTERVENTION_PRESETS, getInterventionPreset } from '../utils/floorPlan';
 import {
   getCompassLabelForAngle,
@@ -104,6 +105,10 @@ interface ProScanLiveModalProps {
     isScan360?: boolean;
   }) => Promise<void> | void;
 }
+
+const BLURRY_FRAME_MESSAGE =
+  "Immagine mossa o fuori fuoco: tieni fermo l'iPhone un istante.";
+const SPATIAL_PROBE_MIN_INTERVAL_MS = 2200;
 
 function hasMediaRecorderSupport(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
@@ -183,6 +188,7 @@ export function ProScanLiveModal({
   const [spatialAnchors, setSpatialAnchors] = useState<SpatialAnchor[]>([]);
   const [scannedElements, setScannedElements] = useState<Record<string, ScannedElementRecord>>({});
   const [isProbingBackground, setIsProbingBackground] = useState<boolean>(false);
+  const [focusState, setFocusState] = useState<'idle' | 'focusing' | 'sharp'>('idle');
   const [gyroPermissionState, setGyroPermissionState] = useState<
     'idle' | 'granted' | 'denied' | 'unsupported'
   >('idle');
@@ -234,6 +240,7 @@ export function ProScanLiveModal({
   const spatialAnchorsRef = useRef<SpatialAnchor[]>([]);
   const scannedElementsRef = useRef<Record<string, ScannedElementRecord>>({});
   const probeInFlightRef = useRef<boolean>(false);
+  const lastSpatialProbeTsRef = useRef<number>(0);
   const lastKeyFrameRef = useRef<{ heading: number; ts: number }>({ heading: 0, ts: 0 });
   const roomFramesRef = useRef<Scan360CapturedFrame[]>([]);
   const currentRoomNameRef = useRef<string>('Soggiorno');
@@ -242,6 +249,7 @@ export function ProScanLiveModal({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sharpnessProbeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -253,19 +261,6 @@ export function ProScanLiveModal({
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordingDiscardRef = useRef(false);
   const requestSeqRef = useRef(0);
-
-  // Bidirectional Gemini Multimodal Live API WebSocket state
-  const [liveStatus, setLiveStatus] = useState<'idle' | 'connecting' | 'live' | 'error' | 'closed'>('idle');
-  const [isMicMuted, setIsMicMuted] = useState(false);
-  const [isMicLive, setIsMicLive] = useState(false);
-  const [sharpnessIssue, setSharpnessIssue] = useState<SharpnessIssue>('ok');
-  const [liveToolToast, setLiveToolToast] = useState<string | null>(null);
-  const liveClientRef = useRef<GeminiLiveSessionClient | null>(null);
-  const liveInBufferRef = useRef<string>('');
-  const liveOutBufferRef = useRef<string>('');
-  const liveToolToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const liveStatusRef = useRef<'idle' | 'connecting' | 'live' | 'error' | 'closed'>('idle');
-  const isMicMutedRef = useRef(false);
 
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const isOpenRef = useRef(false);
@@ -321,12 +316,6 @@ export function ProScanLiveModal({
   useEffect(() => {
     scannedElementsRef.current = scannedElements;
   }, [scannedElements]);
-  useEffect(() => {
-    liveStatusRef.current = liveStatus;
-  }, [liveStatus]);
-  useEffect(() => {
-    isMicMutedRef.current = isMicMuted;
-  }, [isMicMuted]);
 
   // Keep Apple iOS voices list warm (Enhanced / Premium / Alice / Luca load asynchronously on Safari)
   useEffect(() => {
@@ -351,22 +340,10 @@ export function ProScanLiveModal({
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
-    if (liveToolToastTimerRef.current) {
-      clearTimeout(liveToolToastTimerRef.current);
-      liveToolToastTimerRef.current = null;
-    }
   }, []);
 
   const stopLiveSession = useCallback(() => {
-    if (liveClientRef.current) {
-      liveClientRef.current.disconnect();
-      liveClientRef.current = null;
-    }
-    liveInBufferRef.current = '';
-    liveOutBufferRef.current = '';
-    setLiveStatus('idle');
-    setIsMicLive(false);
-    setSharpnessIssue('ok');
+    setFocusState('idle');
     setIsAiSpeaking(false);
     isAiSpeakingRef.current = false;
   }, []);
@@ -464,19 +441,56 @@ export function ProScanLiveModal({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      });
+      const continuousFocusConstraint = {
+        focusMode: 'continuous',
+      } as unknown as MediaTrackConstraintSet;
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            advanced: [continuousFocusConstraint],
+          },
+          audio: false,
+        });
+      } catch {
+        // Fallback for older iOS Safari / desktop browsers that reject unknown advanced constraints
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+      }
+
+      const [videoTrack] = stream.getVideoTracks();
+      if (videoTrack) {
+        try {
+          const capabilities = (
+            videoTrack.getCapabilities?.() as
+              | (MediaTrackCapabilities & { focusMode?: string[] })
+              | undefined
+          );
+          if (capabilities?.focusMode?.includes('continuous')) {
+            await videoTrack.applyConstraints({
+              advanced: [continuousFocusConstraint],
+            });
+          }
+        } catch {
+          // Ignore devices where applyConstraints(focusMode) is unsupported
+        }
+      }
+
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
+      setFocusState('focusing');
       setCameraStatus('live');
       return true;
     } catch (err) {
@@ -561,6 +575,17 @@ export function ProScanLiveModal({
         canvas.width = width;
         canvas.height = height;
         ctx.drawImage(v, 0, 0, width, height);
+        // Mandatory Laplacian 200x200 central Sharpness Gate: never send blurry live frames to Gemini
+        if (!isFrameSharp(canvas)) {
+          setFocusState('focusing');
+          return {
+            dataUrl: '',
+            base64: '',
+            isUsable: false,
+            qualityMessage: BLURRY_FRAME_MESSAGE,
+          };
+        }
+        setFocusState('sharp');
         return exportCanvas(width, height);
       }
 
@@ -587,53 +612,6 @@ export function ProScanLiveModal({
     },
     [cameraStatus, staticPhoto],
   );
-
-  // Quiet helper to silently merge a live Gemini tool call into receipt + 2D floor plan anchors
-  const handleLiveToolQuoteItem = useCallback((item: LiveToolQuoteItem) => {
-    setReceiptItems((prev) => {
-      const merged = mergeUniqueMaterialItems(
-        prev,
-        [
-          {
-            nome: item.elemento,
-            quantita: item.quantita,
-            unita: item.unita,
-            prezzoUnitario: item.prezzoStimato,
-          },
-        ],
-        'live',
-      );
-      return merged.items;
-    });
-
-    setDetectedElementName(item.elemento);
-
-    const nowTs = Date.now();
-    const updatedAnchors = mergeDetectedSpatialAnchor(
-      spatialAnchorsRef.current,
-      {
-        type: item.mepType,
-        label: item.elemento,
-        xPct: 50,
-        yPct: 48,
-        isMirrorReflection: false,
-      },
-      currentRoomNameRef.current,
-      headingRef.current,
-      pitchRef.current,
-      nowTs,
-    );
-    spatialAnchorsRef.current = updatedAnchors;
-    setSpatialAnchors(updatedAnchors);
-
-    setLiveToolToast(`+ ${item.elemento} (${item.quantita} ${item.unita})`);
-    if (liveToolToastTimerRef.current) {
-      clearTimeout(liveToolToastTimerRef.current);
-    }
-    liveToolToastTimerRef.current = setTimeout(() => {
-      setLiveToolToast(null);
-    }, 3200);
-  }, []);
 
   const sendTurnToDirector = useCallback(
     async (
@@ -670,15 +648,18 @@ export function ProScanLiveModal({
         }
 
         if (frame && !frame.isUsable) {
-          setLowVisibilityWarning(LOW_VISIBILITY_MESSAGE);
+          const qualityMsg = frame.qualityMessage || LOW_VISIBILITY_MESSAGE;
+          setLowVisibilityWarning(qualityMsg);
           setDetectedElementName('');
           setFollowUpQuestions([]);
-          setLastAiReply(LOW_VISIBILITY_MESSAGE);
+          setLastAiReply(qualityMsg);
           setPendingTapMarker(null);
           if (clean) setTranscriptHistory((prev) => [...prev, `Tu: ${clean}`]);
           isProcessingRef.current = false;
           setIsProcessing(false);
-          speakItalian(LOW_VISIBILITY_MESSAGE);
+          if (qualityMsg === LOW_VISIBILITY_MESSAGE) {
+            speakItalian(LOW_VISIBILITY_MESSAGE);
+          }
           return;
         }
 
@@ -1022,24 +1003,12 @@ export function ProScanLiveModal({
   }, [clearTimers, stopAudioTracks]);
 
   const handleToggleAudioRecording = useCallback(() => {
-    // When bidirectional Gemini Live API is active, toggle live PCM microphone mute immediately
-    if (liveClientRef.current && (liveStatusRef.current === 'live' || liveStatusRef.current === 'connecting')) {
-      const nextMuted = !isMicMutedRef.current;
-      isMicMutedRef.current = nextMuted;
-      setIsMicMuted(nextMuted);
-      liveClientRef.current.setMicMuted(nextMuted);
-      if (!nextMuted && !isMicLive) {
-        void liveClientRef.current.startMicrophone().then((ok) => setIsMicLive(ok));
-      }
-      return;
-    }
-
     if (isRecordingAudio) {
       stopAndSendAudioRecording();
     } else {
       void startAudioRecording();
     }
-  }, [isMicLive, isRecordingAudio, startAudioRecording, stopAndSendAudioRecording]);
+  }, [isRecordingAudio, startAudioRecording, stopAndSendAudioRecording]);
 
   // Reset state cleanly on open -> ALWAYS show Briefing screen first (no auto hardware lock on iOS)
   useEffect(() => {
@@ -1071,7 +1040,9 @@ export function ProScanLiveModal({
     setScannedElements({});
     scannedElementsRef.current = {};
     setIsProbingBackground(false);
+    setFocusState('idle');
     probeInFlightRef.current = false;
+    lastSpatialProbeTsRef.current = 0;
     lastKeyFrameRef.current = { heading: 0, ts: 0 };
     hasAbsoluteAlphaRef.current = false;
     lastMotionTsRef.current = 0;
@@ -1105,12 +1076,6 @@ export function ProScanLiveModal({
     setCommandInput('');
     setLastUserTranscript('');
     setFollowUpQuestions([]);
-    setIsMicMuted(false);
-    isMicMutedRef.current = false;
-    setIsMicLive(false);
-    setLiveStatus('idle');
-    setSharpnessIssue('ok');
-    setLiveToolToast(null);
     setLastAiReply(PRO_SCAN_GREETING_IT);
 
     return () => {
@@ -1126,19 +1091,19 @@ export function ProScanLiveModal({
   }, [abortAudioRecording, clearTimers, isOpen, stopCameraStream, stopLiveSession]);
 
   // EXPLICIT iOS SAFARI USER GESTURE HANDLER:
-  // 1. Unlock input (16kHz) & output (24kHz) AudioContexts synchronously inside click
-  // 2. Request DeviceOrientation (+ DeviceMotion if supported)
-  // 3. Initialize rear HD camera stream
-  // 4. Connect bidirectional Gemini Multimodal Live API WebSocket (/api/live)
+  // 1. Request DeviceOrientation (+ DeviceMotion if supported)
+  // 2. Start rear HD camera stream with continuous autofocus
+  // 3. Keep native MediaRecorder ready (zero dual-mic conflict on iOS Safari)
   const handleUnlockAndStartCall = () => {
     void requestDeviceOrientationPermission().then((status) => {
       setGyroPermissionState(status);
     });
 
     try {
-      const dm = typeof DeviceMotionEvent !== 'undefined'
-        ? (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
-        : undefined;
+      const dm =
+        typeof DeviceMotionEvent !== 'undefined'
+          ? (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
+          : undefined;
       if (dm && typeof dm.requestPermission === 'function') {
         void dm.requestPermission().catch(() => {});
       }
@@ -1152,146 +1117,19 @@ export function ProScanLiveModal({
     phaseRef.current = 'call';
     setErrorNotice(null);
     setMicError(null);
-    setIsMicMuted(false);
-    isMicMutedRef.current = false;
-    setLastAiReply('Connessione vocale e video diretta in corso...');
+    setLastAiReply(
+      'Scanner attivo. Inquadra l’ambiente: rilevo i bordi nitidi automaticamente. Tocca per parlare o cambia stanza.',
+    );
 
     const canRecord = hasMediaRecorderSupport();
     setAudioSupported(canRecord);
     setShowTextBar(!canRecord);
 
-    const activePresetLocal = getInterventionPreset(selectedIntervention);
-    const liveClient = new GeminiLiveSessionClient({
-      onStatusChange: (status) => {
-        if (!isOpenRef.current) return;
-        setLiveStatus(status);
-        liveStatusRef.current = status;
-      },
-      onReady: () => {
-        if (!isOpenRef.current) return;
-        setErrorNotice(null);
-        setLastAiReply('Direttore Tecnico connesso in diretta. Inquadra pure e parla liberamente.');
-      },
-      onSpeakingChange: (speaking) => {
-        if (!isOpenRef.current) return;
-        isAiSpeakingRef.current = speaking;
-        setIsAiSpeaking(speaking);
-      },
-      onInterrupted: () => {
-        if (!isOpenRef.current) return;
-        liveOutBufferRef.current = '';
-        setLastAiReply('Ti ascolto...');
-      },
-      onInputTranscript: (chunk) => {
-        if (!isOpenRef.current) return;
-        liveInBufferRef.current = (liveInBufferRef.current + chunk).trim();
-        if (liveInBufferRef.current) {
-          setLastUserTranscript(liveInBufferRef.current);
-        }
-      },
-      onOutputTranscript: (chunk) => {
-        if (!isOpenRef.current) return;
-        liveOutBufferRef.current = liveOutBufferRef.current + chunk;
-        const cleanOut = liveOutBufferRef.current.trim();
-        if (cleanOut) {
-          setLastAiReply(cleanOut);
-        }
-      },
-      onTurnComplete: () => {
-        if (!isOpenRef.current) return;
-        const inDone = liveInBufferRef.current.trim();
-        const outDone = liveOutBufferRef.current.trim();
-        if (inDone) {
-          setTranscriptHistory((prev) => [...prev, `Tu: ${inDone}`]);
-          liveInBufferRef.current = '';
-        }
-        if (outDone) {
-          setTranscriptHistory((prev) => [...prev, `Capo Cantiere: ${outDone}`]);
-          liveOutBufferRef.current = '';
-        }
-      },
-      onToolAddQuoteItem: (item) => {
-        if (!isOpenRef.current) return;
-        handleLiveToolQuoteItem(item);
-      },
-      onSharpnessChange: (issue) => {
-        if (!isOpenRef.current) return;
-        setSharpnessIssue(issue);
-      },
-      onFrameSent: (frame) => {
-        if (!isOpenRef.current) return;
-        // Save only crisp sharpness-gated frames into room memory & A4 PDF captures
-        const now = Date.now();
-        const heading = headingRef.current;
-        const yawShift = Math.abs(shortestAngleDelta(lastKeyFrameRef.current.heading, heading));
-        const elapsed = now - lastKeyFrameRef.current.ts;
-        if (roomFramesRef.current.length === 0 || yawShift >= 18 || elapsed >= 4000) {
-          const nextSeq = roomFramesRef.current.length + 1;
-          const entry: Scan360CapturedFrame = {
-            sectorIndex: nextSeq - 1,
-            angleDeg: Math.round(heading),
-            compassLabel: getCompassLabelForAngle(heading),
-            dataUrl: frame.dataUrl,
-            base64: frame.base64,
-            roomName: currentRoomNameRef.current,
-            seqIndex: nextSeq,
-          };
-          const updated = [...roomFramesRef.current, entry].slice(-8);
-          roomFramesRef.current = updated;
-          setRoomFrames(updated);
-          lastKeyFrameRef.current = { heading, ts: now };
-          setCapturedFrames((prev) => [
-            { dataUrl: frame.dataUrl, base64: frame.base64 },
-            ...prev.slice(0, 11),
-          ]);
-        }
-      },
-      onMicError: (message) => {
-        if (!isOpenRef.current) return;
-        setMicError(message);
-        setShowTextBar(true);
-      },
-      onError: (message) => {
-        if (!isOpenRef.current) return;
-        setErrorNotice(message);
-      },
-    });
-
-    // Synchronously unlock Web Audio API inside the explicit user click gesture
-    liveClient.unlockAudioContexts();
-    liveClient.setPlaybackEnabled(isAudioReplyOnRef.current);
-    liveClientRef.current = liveClient;
-
     void startLiveCamera();
-
-    liveClient.connect(
-      {
-        categoria: activePresetLocal.categoria || categoria,
-        fornitorePreferito: preferredSupplier,
-        tariffaOraria: hourlyRate,
-        ricaricoPercentuale: markupPct,
-        currentRoomName: currentRoomNameRef.current,
-        tipoIntervento: selectedIntervention,
-        existingItemNames: receiptItems.map((i) => i.nome),
-        knownObjectsSummary:
-          formatScannedElementsSummaryForAI(scannedElementsRef.current) ||
-          formatSpatialMemorySummaryForAI(spatialAnchorsRef.current),
-      },
-      () => videoRef.current,
-    );
-
-    void liveClient.startMicrophone().then((ok) => {
-      if (isOpenRef.current) setIsMicLive(ok);
-    });
   };
 
   // Instant barge-in / silence button beside AI response bubble
   const handleReplayOrMuteAi = () => {
-    if (liveClientRef.current && isAiSpeaking) {
-      liveClientRef.current.interruptPlayback();
-      return;
-    }
-
     if (isAiSpeaking || (typeof window !== 'undefined' && window.speechSynthesis?.speaking)) {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -1303,13 +1141,8 @@ export function ProScanLiveModal({
 
     setIsAudioReplyOn(true);
     isAudioReplyOnRef.current = true;
-    liveClientRef.current?.setPlaybackEnabled(true);
     const textToSpeak = errorNotice || lowVisibilityWarning || lastAiReply;
-    if (liveClientRef.current && liveStatusRef.current === 'live') {
-      liveClientRef.current.sendTextTurn(`Ripeti brevemente: ${textToSpeak}`);
-    } else {
-      speakItalian(textToSpeak, true);
-    }
+    speakItalian(textToSpeak, true);
   };
 
   const handlePhotoFile = async (fileList: FileList | null) => {
@@ -1387,13 +1220,6 @@ export function ProScanLiveModal({
     const cmd = commandInput.trim();
     if (!cmd || isFinalizing) return;
     setCommandInput('');
-    if (liveClientRef.current && liveStatusRef.current === 'live') {
-      setLastUserTranscript(cmd);
-      setTranscriptHistory((prev) => [...prev, `Tu: ${cmd}`]);
-      liveOutBufferRef.current = '';
-      liveClientRef.current.sendTextTurn(cmd);
-      return;
-    }
     void sendTurnToDirector(cmd, { mode: 'voice_step' });
   };
 
@@ -1592,11 +1418,7 @@ export function ProScanLiveModal({
     setLastAiReply(
       `Stanza "${currentRoomName}" salvata in memoria. Ora inquadra "${nextRoomName}" oppure premi "FINE SCANSIONE".`,
     );
-    if (liveClientRef.current && liveStatusRef.current === 'live') {
-      liveClientRef.current.sendContextUpdate(
-        `L'utente ha salvato la stanza "${currentRoomName}" ed è appena entrato nella nuova stanza "${nextRoomName}". Aggiorna il contesto e non duplicare voci già registrate.`,
-      );
-    } else if (isAudioReplyOnRef.current) {
+    if (isAudioReplyOnRef.current) {
       speakItalian(`Stanza ${currentRoomName} salvata. Passa pure a ${nextRoomName}.`);
     }
   }, [cameraStatus, captureCompressedFrame, completedRooms, currentRoomName, speakItalian]);
@@ -1668,9 +1490,214 @@ export function ProScanLiveModal({
     };
   }, [cameraStatus, isOpen, phase]);
 
-  // Live video frames (768x768 @ 1 FPS, Sharpness Gate filtered) and 16kHz PCM audio
-  // are streamed continuously over WebSocket by GeminiLiveSessionClient.
-  // Legacy 2.5s REST spatial_probe polling loop has been replaced completely.
+  // Mandatory 250ms Sharpness Gate & box_2d Spatial Probe Loop:
+  // Checks Laplacian edge variance on central 200x200px crop BEFORE sending ANY frame to Gemini.
+  // If blurry/moving, discards frame immediately and retries in 250ms until autofocus locks sharp.
+  useEffect(() => {
+    if (!isOpen || phase !== 'call' || cameraStatus !== 'live') return;
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = (delayMs = SHARPNESS_RETRY_MS) => {
+      if (cancelled) return;
+      timerId = setTimeout(runCheck, delayMs);
+    };
+
+    const runCheck = () => {
+      if (cancelled) return;
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth < 64 || video.videoHeight < 64) {
+        setFocusState('focusing');
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      if (!sharpnessProbeCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = CENTER_LAPLACIAN_GRID_SIZE;
+        c.height = CENTER_LAPLACIAN_GRID_SIZE;
+        sharpnessProbeCanvasRef.current = c;
+      }
+      const probeCanvas = sharpnessProbeCanvasRef.current;
+      const pCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+      if (!pCtx) {
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      // Draw central 200x200px crop directly from native video feed (no scaling blur)
+      const cropW = Math.min(video.videoWidth, CENTER_LAPLACIAN_GRID_SIZE);
+      const cropH = Math.min(video.videoHeight, CENTER_LAPLACIAN_GRID_SIZE);
+      const srcX = Math.floor((video.videoWidth - cropW) / 2);
+      const srcY = Math.floor((video.videoHeight - cropH) / 2);
+      probeCanvas.width = cropW;
+      probeCanvas.height = cropH;
+      pCtx.drawImage(video, srcX, srcY, cropW, cropH, 0, 0, cropW, cropH);
+
+      if (!isFrameSharp(probeCanvas)) {
+        setFocusState('focusing');
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      setFocusState('sharp');
+
+      const now = Date.now();
+      const readyToProbe =
+        !probeInFlightRef.current &&
+        !isRecordingAudioRef.current &&
+        !isProcessingRef.current &&
+        !isFinalizingRef.current &&
+        now - lastSpatialProbeTsRef.current >= SPATIAL_PROBE_MIN_INTERVAL_MS;
+
+      if (!readyToProbe) {
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      const captureCanvas = hiddenCanvasRef.current || document.createElement('canvas');
+      const cCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
+      if (!cCtx) {
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      const { width, height } = computeCompressedDimensions(
+        video.videoWidth,
+        video.videoHeight,
+        LIVE_FRAME_MAX_WIDTH,
+      );
+      captureCanvas.width = width;
+      captureCanvas.height = height;
+      cCtx.drawImage(video, 0, 0, width, height);
+
+      // Re-verify full capture sharpness before encoding/sending to API
+      if (!isFrameSharp(captureCanvas)) {
+        setFocusState('focusing');
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      const dataUrl = captureCanvas.toDataURL('image/jpeg', LIVE_FRAME_JPEG_QUALITY);
+      const base64 = stripDataUrlPrefix(dataUrl, 'image/jpeg').base64;
+      if (!base64) {
+        scheduleNext(SHARPNESS_RETRY_MS);
+        return;
+      }
+
+      probeInFlightRef.current = true;
+      lastSpatialProbeTsRef.current = now;
+      setIsProbingBackground(true);
+      recordRoomKeyFrame({ dataUrl, base64 });
+
+      void runProScanStep({
+        mode: 'spatial_probe',
+        transcript: '',
+        categoria: activePreset.categoria || categoria,
+        fornitorePreferito: preferredSupplier,
+        tariffaOraria: hourlyRate,
+        ricaricoPercentuale: markupPct,
+        imageBase64: base64,
+        imageMimeType: 'image/jpeg',
+        currentRoomName: currentRoomNameRef.current,
+        existingItemNames: [],
+        conversationHistory: [],
+        knownObjectsSummary:
+          formatScannedElementsSummaryForAI(scannedElementsRef.current) ||
+          formatSpatialMemorySummaryForAI(spatialAnchorsRef.current),
+      })
+        .then((res) => {
+          if (cancelled || !isOpenRef.current || phaseRef.current !== 'call') return;
+          if (res.is_mirror_reflection) return;
+
+          const cleanArItems = sanitizeDetectedArItems(res.detected_items);
+          if (cleanArItems.length > 0) {
+            const ts = Date.now();
+            const mergedMem = mergeScannedElements(
+              scannedElementsRef.current,
+              cleanArItems,
+              currentRoomNameRef.current,
+              false,
+              ts,
+            );
+            scannedElementsRef.current = mergedMem;
+            setScannedElements(mergedMem);
+            setDetectedElementName(cleanArItems[0].label);
+
+            let updatedAnchors = spatialAnchorsRef.current;
+            for (const item of cleanArItems) {
+              const [ymin, xmin, ymax, xmax] = item.box_2d;
+              updatedAnchors = mergeDetectedSpatialAnchor(
+                updatedAnchors,
+                {
+                  type: detectedItemToSpatialAnchorType(item.label, item.category),
+                  label: item.label,
+                  xPct: (xmin + xmax) / 20,
+                  yPct: (ymin + ymax) / 20,
+                  isMirrorReflection: false,
+                },
+                currentRoomNameRef.current,
+                headingRef.current,
+                pitchRef.current,
+                ts,
+              );
+            }
+            spatialAnchorsRef.current = updatedAnchors;
+            setSpatialAnchors(updatedAnchors);
+          }
+
+          if (Array.isArray(res.spatialDetections) && res.spatialDetections.length > 0) {
+            const ts = Date.now();
+            let updatedAnchors = spatialAnchorsRef.current;
+            for (const det of res.spatialDetections) {
+              updatedAnchors = mergeDetectedSpatialAnchor(
+                updatedAnchors,
+                det,
+                currentRoomNameRef.current,
+                headingRef.current,
+                pitchRef.current,
+                ts,
+              );
+            }
+            spatialAnchorsRef.current = updatedAnchors;
+            setSpatialAnchors(updatedAnchors);
+          }
+
+          const feedback = (res.assistant_feedback || '').trim();
+          if (feedback && !isProcessingRef.current && !isRecordingAudioRef.current) {
+            setLastAiReply(feedback);
+          }
+        })
+        .catch(() => {
+          // Silent background probe: keep UI clean and retry when next sharp frame arrives
+        })
+        .finally(() => {
+          probeInFlightRef.current = false;
+          if (!cancelled) {
+            setIsProbingBackground(false);
+          }
+        });
+
+      scheduleNext(SHARPNESS_RETRY_MS);
+    };
+
+    scheduleNext(SHARPNESS_RETRY_MS);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [
+    activePreset.categoria,
+    cameraStatus,
+    categoria,
+    hourlyRate,
+    isOpen,
+    markupPct,
+    phase,
+    preferredSupplier,
+    recordRoomKeyFrame,
+  ]);
 
   const liveTotalMaterials = useMemo(() => {
     const net = receiptItems.reduce((acc, i) => acc + i.quantita * i.prezzoUnitario, 0);
@@ -1684,35 +1711,23 @@ export function ProScanLiveModal({
 
   if (!isOpen) return null;
 
-  const isLiveWsActive = liveStatus === 'live';
   const voiceState: 'listening' | 'thinking' | 'speaking' | 'muted' = isAiSpeaking
     ? 'speaking'
-    : isRecordingAudio || (isLiveWsActive && isMicLive && !isMicMuted)
+    : isRecordingAudio
       ? 'listening'
-      : isProcessing || liveStatus === 'connecting'
+      : isProcessing
         ? 'thinking'
         : 'muted';
 
-  const voiceLabel =
-    isAiSpeaking
-      ? 'In risposta'
-      : isRecordingAudio
-        ? `REC ${formatRecordingTimer(recordingSeconds)}`
-        : liveStatus === 'connecting'
-          ? 'Connessione'
-          : isLiveWsActive && isMicLive && !isMicMuted
-            ? sharpnessIssue === 'motion_blur'
-              ? 'Stabilizzo...'
-              : 'Live PCM'
-            : isLiveWsActive && isMicMuted
-              ? 'Mic muto'
-              : isLiveWsActive
-                ? 'Live'
-                : voiceState === 'thinking'
-                  ? 'Analisi'
-                  : !audioSupported
-                    ? 'Usa tastiera'
-                    : 'Pronto';
+  const voiceLabel = isAiSpeaking
+    ? 'In risposta'
+    : isRecordingAudio
+      ? `REC ${formatRecordingTimer(recordingSeconds)}`
+      : voiceState === 'thinking'
+        ? 'Analisi'
+        : !audioSupported
+          ? 'Usa tastiera'
+          : 'Pronto';
 
   const inIframe = isRunningInIframe();
 
@@ -1956,6 +1971,7 @@ export function ProScanLiveModal({
                   currentPitchDeg={currentPitchDeg}
                   isProbingBackground={isProbingBackground}
                   gyroPermissionState={gyroPermissionState}
+                  focusState={cameraStatus === 'live' ? focusState : 'idle'}
                 />
 
                 {pendingTapMarker && (
@@ -2042,7 +2058,6 @@ export function ProScanLiveModal({
                 type="button"
                 onClick={() => {
                   const next = !isAudioReplyOn;
-                  liveClientRef.current?.setPlaybackEnabled(next);
                   if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
                     window.speechSynthesis.cancel();
                     isAiSpeakingRef.current = false;
@@ -2240,7 +2255,7 @@ export function ProScanLiveModal({
                     className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-950/60 px-2.5 text-[11px] font-semibold text-emerald-300 transition-transform duration-75 hover:bg-emerald-900/60 active:scale-95 disabled:opacity-40 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Nuova Stanza</span>
+                    <span>Cambia Stanza</span>
                   </button>
 
                   <button
@@ -2287,14 +2302,6 @@ export function ProScanLiveModal({
                         ? ` · ${spatialAnchors.length} ancore`
                         : ''}
                   </span>
-                  {liveToolToast && (
-                    <span
-                      data-testid="live-tool-toast"
-                      className="inline-flex shrink-0 items-center rounded-md border border-emerald-400/55 bg-emerald-950/75 px-2 py-0.5 text-[10px] font-bold text-emerald-200 whitespace-nowrap"
-                    >
-                      {liveToolToast}
-                    </span>
-                  )}
                 </div>
 
                 <button
@@ -2335,14 +2342,7 @@ export function ProScanLiveModal({
                     type="button"
                     disabled={isProcessing || isFinalizing}
                     onClick={() => {
-                      if (liveClientRef.current && liveStatusRef.current === 'live') {
-                        setLastUserTranscript(label);
-                        setTranscriptHistory((prev) => [...prev, `Tu: ${label}`]);
-                        liveOutBufferRef.current = '';
-                        liveClientRef.current.sendTextTurn(label);
-                      } else {
-                        void sendTurnToDirector(label, { mode: 'voice_step' });
-                      }
+                      void sendTurnToDirector(label, { mode: 'voice_step' });
                     }}
                     className="min-h-[34px] shrink-0 rounded-lg border border-white/12 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition-transform duration-75 hover:border-amber-500/50 hover:text-amber-300 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap"
                   >
@@ -2351,49 +2351,26 @@ export function ProScanLiveModal({
                 ))}
               </div>
 
-              {/* Full-width Hands-Free Live PCM Mic Control (with automatic barge-in) */}
+              {/* Native iPhone MediaRecorder Single-Tap Voice Control */}
               <div className="flex items-center gap-2 px-3.5 pb-2 sm:px-5">
                 <button
                   type="button"
                   data-testid="pro-scan-audio-toggle-btn"
                   disabled={isFinalizing}
                   aria-label={
-                    liveStatus === 'live'
-                      ? isMicMuted
-                        ? 'Riattiva microfono live'
-                        : 'Silenzia microfono live'
-                      : isRecordingAudio
-                        ? 'Invia messaggio vocale registrato'
-                        : 'Tocca per parlare e registrare la voce'
+                    isRecordingAudio
+                      ? 'Invia messaggio vocale registrato'
+                      : 'Tocca per parlare e registrare la voce'
                   }
-                  aria-pressed={liveStatus === 'live' ? !isMicMuted : isRecordingAudio}
+                  aria-pressed={isRecordingAudio}
                   onClick={handleToggleAudioRecording}
                   className={`no-callout inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-bold transition-transform duration-75 active:scale-95 disabled:opacity-45 disabled:active:scale-100 whitespace-nowrap ${
-                    liveStatus === 'live' && !isMicMuted
-                      ? 'border border-emerald-500/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
-                      : liveStatus === 'live' && isMicMuted
-                        ? 'border border-white/15 bg-zinc-900 text-zinc-300 hover:border-amber-500/50 hover:text-amber-200'
-                        : isRecordingAudio
-                          ? 'bg-red-600 text-white ring-2 ring-red-400/70'
-                          : 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    isRecordingAudio
+                      ? 'bg-red-600 text-white ring-2 ring-red-400/70'
+                      : 'border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                   }`}
                 >
-                  {liveStatus === 'live' && !isMicMuted ? (
-                    <>
-                      <span
-                        data-testid="recording-pulse-dot"
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-emerald-400"
-                      />
-                      <Mic className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
-                      <span>MIC LIVE · PARLA ORA</span>
-                    </>
-                  ) : liveStatus === 'live' && isMicMuted ? (
-                    <>
-                      <Mic className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      <span>RIATTIVA MICROFONO</span>
-                    </>
-                  ) : isRecordingAudio ? (
+                  {isRecordingAudio ? (
                     <>
                       <span
                         data-testid="recording-pulse-dot"

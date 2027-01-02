@@ -18,6 +18,7 @@ import {
   type LiveToolQuoteItem,
   type SharpnessIssue,
 } from './liveEngine';
+import { CENTER_LAPLACIAN_GRID_SIZE, isFrameSharp } from './visionQuality';
 
 export interface GeminiLiveCallbacks {
   onStatusChange?: (status: 'connecting' | 'live' | 'error' | 'closed') => void;
@@ -418,20 +419,48 @@ export class GeminiLiveSessionClient {
 
       if (!this.probeCanvas) {
         this.probeCanvas = document.createElement('canvas');
-        this.probeCanvas.width = 160;
-        this.probeCanvas.height = 160;
+        this.probeCanvas.width = CENTER_LAPLACIAN_GRID_SIZE;
+        this.probeCanvas.height = CENTER_LAPLACIAN_GRID_SIZE;
       }
       const pCtx = this.probeCanvas.getContext('2d', { willReadFrequently: true });
       if (!pCtx) return;
 
       const crop = computeCenterSquareCrop(video.videoWidth, video.videoHeight);
-      pCtx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, 160, 160);
-      const imgData = pCtx.getImageData(0, 0, 160, 160);
-      const sharpness = evaluateFrameSharpness(imgData.data, 160, 160);
+      pCtx.drawImage(
+        video,
+        crop.sx,
+        crop.sy,
+        crop.sw,
+        crop.sh,
+        0,
+        0,
+        CENTER_LAPLACIAN_GRID_SIZE,
+        CENTER_LAPLACIAN_GRID_SIZE,
+      );
+      const sharpGatePassed = isFrameSharp(this.probeCanvas);
+      const imgData = pCtx.getImageData(
+        0,
+        0,
+        CENTER_LAPLACIAN_GRID_SIZE,
+        CENTER_LAPLACIAN_GRID_SIZE,
+      );
+      const sharpness = evaluateFrameSharpness(
+        imgData.data,
+        CENTER_LAPLACIAN_GRID_SIZE,
+        CENTER_LAPLACIAN_GRID_SIZE,
+      );
 
       if (sharpness.reason !== this.lastSharpnessIssue) {
         this.lastSharpnessIssue = sharpness.reason;
         this.callbacks.onSharpnessChange?.(sharpness.reason, sharpness.laplacianVariance);
+      }
+
+      if (!sharpGatePassed) {
+        if (this.lastSharpnessIssue !== 'motion_blur') {
+          this.lastSharpnessIssue = 'motion_blur';
+          this.callbacks.onSharpnessChange?.('motion_blur', sharpness.laplacianVariance);
+        }
+        return;
       }
 
       const decision = this.frameGate.evaluate(sharpness, Date.now());

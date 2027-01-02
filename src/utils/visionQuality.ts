@@ -116,6 +116,128 @@ export function assessFrameQuality(
   };
 }
 
+export const CENTER_LAPLACIAN_GRID_SIZE = 200;
+export const SHARPNESS_RETRY_MS = 250;
+export const MIN_CENTER_LAPLACIAN_VAR = 22;
+
+export interface CenterSharpnessMetrics {
+  isSharp: boolean;
+  laplacianVariance: number;
+  avgLuminance: number;
+  contrastStdDev: number;
+}
+
+/**
+ * Computes discrete 3x3 Laplacian variance on the central gridSize x gridSize region
+ * (default 200x200px) of an RGBA pixel buffer. Pure and Node-safe for unit testing.
+ */
+export function computeCenterLaplacianVariance(
+  rgba: Uint8ClampedArray | number[],
+  width: number,
+  height: number,
+  gridSize = CENTER_LAPLACIAN_GRID_SIZE,
+  minVariance = MIN_CENTER_LAPLACIAN_VAR,
+): CenterSharpnessMetrics {
+  const safeW = Math.max(0, Math.floor(width));
+  const safeH = Math.max(0, Math.floor(height));
+  if (!rgba || safeW < 4 || safeH < 4 || rgba.length < safeW * safeH * 4) {
+    return { isSharp: false, laplacianVariance: 0, avgLuminance: 0, contrastStdDev: 0 };
+  }
+
+  const cropW = Math.min(safeW, Math.max(4, Math.floor(gridSize)));
+  const cropH = Math.min(safeH, Math.max(4, Math.floor(gridSize)));
+  const startX = Math.floor((safeW - cropW) / 2);
+  const startY = Math.floor((safeH - cropH) / 2);
+
+  const total = cropW * cropH;
+  const lum = new Float32Array(total);
+  let sumLum = 0;
+
+  for (let y = 0; y < cropH; y++) {
+    const rowOffset = (startY + y) * safeW;
+    const outOffset = y * cropW;
+    for (let x = 0; x < cropW; x++) {
+      const idx = (rowOffset + startX + x) * 4;
+      const l =
+        0.2126 * (rgba[idx] ?? 0) +
+        0.7152 * (rgba[idx + 1] ?? 0) +
+        0.0722 * (rgba[idx + 2] ?? 0);
+      lum[outOffset + x] = l;
+      sumLum += l;
+    }
+  }
+
+  const avgLuminance = sumLum / total;
+
+  let varSum = 0;
+  for (let i = 0; i < total; i++) {
+    const d = lum[i] - avgLuminance;
+    varSum += d * d;
+  }
+  const contrastStdDev = Math.sqrt(varSum / total);
+
+  let lapSum = 0;
+  let lapSqSum = 0;
+  let lapCount = 0;
+  for (let y = 1; y < cropH - 1; y++) {
+    const row = y * cropW;
+    for (let x = 1; x < cropW - 1; x++) {
+      const i = row + x;
+      const lap = 4 * lum[i] - lum[i - 1] - lum[i + 1] - lum[i - cropW] - lum[i + cropW];
+      lapSum += lap;
+      lapSqSum += lap * lap;
+      lapCount += 1;
+    }
+  }
+
+  const lapMean = lapCount > 0 ? lapSum / lapCount : 0;
+  const laplacianVariance =
+    lapCount > 0 ? Math.max(0, lapSqSum / lapCount - lapMean * lapMean) : 0;
+
+  const isSharp =
+    avgLuminance >= 10 &&
+    contrastStdDev >= 8 &&
+    laplacianVariance >= minVariance;
+
+  return {
+    isSharp,
+    laplacianVariance: Math.round(laplacianVariance * 10) / 10,
+    avgLuminance: Math.round(avgLuminance * 10) / 10,
+    contrastStdDev: Math.round(contrastStdDev * 10) / 10,
+  };
+}
+
+/**
+ * Mandatory Sharpness Gate: evaluates edge variance (Laplacian filter) over the
+ * central 200x200px grid of a canvas before allowing any frame to reach Gemini.
+ */
+export function isFrameSharp(
+  canvas: HTMLCanvasElement | null | undefined,
+  minVariance = MIN_CENTER_LAPLACIAN_VAR,
+): boolean {
+  if (!canvas || canvas.width < 4 || canvas.height < 4) return false;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return false;
+
+  const cropW = Math.min(canvas.width, CENTER_LAPLACIAN_GRID_SIZE);
+  const cropH = Math.min(canvas.height, CENTER_LAPLACIAN_GRID_SIZE);
+  const startX = Math.floor((canvas.width - cropW) / 2);
+  const startY = Math.floor((canvas.height - cropH) / 2);
+
+  try {
+    const imgData = ctx.getImageData(startX, startY, cropW, cropH);
+    return computeCenterLaplacianVariance(
+      imgData.data,
+      cropW,
+      cropH,
+      CENTER_LAPLACIAN_GRID_SIZE,
+      minVariance,
+    ).isSharp;
+  } catch {
+    return false;
+  }
+}
+
 export function isRunningInIframe(): boolean {
   if (typeof window === 'undefined') return false;
   try {
